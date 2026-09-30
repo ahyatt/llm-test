@@ -42,6 +42,64 @@ function concatenates them into a single string."
 
 (llm-test-register-tests (llm-test-test--testscripts-directory))
 
+(ert-deftest llm-test-decision-literals-and-sample-text ()
+  "The decision catalog should offer exact quoted input and sample text."
+  (should (equal (llm-test--decision-literals
+                  "Type \"alpha\" then \"alpha\" and \"beta\"")
+                 '("alpha" "beta")))
+  (should (equal (llm-test--decision-named-commands
+                  "Enable text-mode and auto-fill-mode")
+                 '(text-mode auto-fill-mode)))
+  (cl-letf (((symbol-function 'llm-test--decision-key-actions)
+             (lambda (_) nil)))
+    (should (member '(text "sample text" "Type sample text")
+                    (llm-test--decision-actions nil "Insert some text")))
+    (let ((sample (seq-find
+                   (lambda (action) (string-match-p "sample sentence"
+                                                    (nth 2 action)))
+                   (llm-test--decision-actions
+                    nil "Type a sentence longer than 80 characters"))))
+      (should (> (length (cadr sample)) 80))
+      (should-not (string-match-p "\n" (cadr sample))))))
+
+(ert-deftest llm-test-decision-pending-setup-observes-selected-mode ()
+  "Running a major mode in the wrong buffer does not complete setup."
+  (let ((fundamental
+         "{\"selected-window\":{\"number\":0},\"windows\":[{\"number\":0,\"mode\":\"fundamental-mode\"}]}")
+        (text
+         "{\"selected-window\":{\"number\":0},\"windows\":[{\"number\":0,\"mode\":\"text-mode\"}]}"))
+    (should (equal (llm-test--decision-pending-setup
+                    '(text-mode) '("Run text-mode") fundamental)
+                   '(text-mode)))
+    (should-not (llm-test--decision-pending-setup
+                 '(text-mode) nil text))))
+
+(ert-deftest llm-test-decision-pending-minor-mode ()
+  "The requested minor mode must be active in the observed buffer."
+  (let ((inactive
+         "{\"selected-window\":{\"number\":0},\"windows\":[{\"number\":0,\"mode\":\"fundamental-mode\",\"minor-modes\":[]}]}")
+        (active
+         "{\"selected-window\":{\"number\":0},\"windows\":[{\"number\":0,\"mode\":\"fundamental-mode\",\"minor-modes\":[\"visual-line-mode\"]}]}"))
+    (should (equal (llm-test--decision-pending-setup
+                    '(visual-line-mode) '("Run visual-line-mode") inactive)
+                   '(visual-line-mode)))
+    (should-not (llm-test--decision-pending-setup
+                 '(visual-line-mode) nil active))))
+
+(ert-deftest llm-test-decision-setup-target-with-null-minibuffer ()
+  "Apply the requested major mode after entering the target buffer."
+  (let ((applied nil)
+        (frame
+         "{\"selected-window\":{\"number\":0,\"buffer\":\"test-buffer\"},\"windows\":[{\"number\":0,\"mode\":\"fundamental-mode\"}],\"minibuffer\":{\"active\":null}}"))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
+               (lambda (_ _) (prin1-to-string frame)))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ action) (push action applied)))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil)))
+      (llm-test--decision-complete-mode-setup
+       nil "Open \"test-buffer\" in text-mode." '(text-mode)))
+    (should (equal applied '((command text-mode))))))
+
 (ert-deftest llm-test-provider-from-elisp ()
   "Provider Elisp should evaluate to the constructed provider."
   (should (eq (llm-test--provider-from-elisp "(progn 'test-provider)")

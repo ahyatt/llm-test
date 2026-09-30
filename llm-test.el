@@ -46,6 +46,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'seq)
 (require 'futur)
 (require 'json)
 
@@ -65,6 +66,30 @@ This should be an object created by one of the `make-llm-*' constructors
 from the `llm' package."
   :type 'sexp
   :group 'llm-test)
+
+(defcustom llm-test-decision-provider nil
+  "Provider used to choose actions with `llm-decide'.
+When nil, use the existing chat agent.  A decision provider can also be
+set with `LLM_TEST_DECISION_PROVIDER_ELISP'."
+  :type 'sexp
+  :group 'llm-test)
+
+(defcustom llm-test-decision-min-confidence 0.35
+  "Minimum confidence required to execute a decision action."
+  :type 'number
+  :group 'llm-test)
+
+(defcustom llm-test-decision-max-actions 30
+  "Maximum decision actions before handing the test to the chat agent."
+  :type 'integer
+  :group 'llm-test)
+
+(defun llm-test--decision-provider ()
+  "Return the configured decision provider, if any."
+  (or llm-test-decision-provider
+      (when-let* ((form (getenv "LLM_TEST_DECISION_PROVIDER_ELISP")))
+        (unless (string-empty-p (string-trim form))
+          (llm-test--provider-from-elisp form)))))
 
 (defcustom llm-test-provider-elisp-environment-variable
   "LLM_TEST_PROVIDER_ELISP"
@@ -340,6 +365,16 @@ The YAML should contain a single group document with keys:
                              (list :number win-num
                                    :buffer name
                                    :mode (with-current-buffer buf (symbol-name major-mode))
+                                   :minor-modes
+                                   (with-current-buffer buf
+                                     (apply #'vector
+                                            (delq nil
+                                                  (mapcar
+                                                   (lambda (symbol)
+                                                     (when (and (boundp symbol)
+                                                                (symbol-value symbol))
+                                                       (symbol-name symbol)))
+                                                   minor-mode-list))))
                                    :point (with-current-buffer buf (point))
                                    :lines (apply #'vector (llm-test--window-lines w)))
                              (when hdr (list :header-line hdr)))))))
@@ -943,6 +978,7 @@ JSON snapshot of the entire Emacs frame.  The JSON has this structure:
       \"number\": <int>,
       \"buffer\": \"<buffer name>\",
       \"mode\": \"<major mode>\",
+      \"minor-modes\": [\"<active minor mode>\", ...],
       \"point\": <integer>,
       \"lines\": [\"<visual line 1>\", \"<visual line 2>\", ...],
       \"header-line\": \"<header line text>\"  // only when present
@@ -1044,6 +1080,315 @@ suggest-improvement to record it.  This is independent of pass/fail."
   "The result of running a single test."
   passed-p reason suggestions)
 
+(defun llm-test--decision-key-actions (emacs-info)
+  "Return bound key actions in the selected buffer of EMACS-INFO."
+  (read
+   (llm-test--eval-in-emacs
+    emacs-info
+    "(let ((actions nil)
+           (seen (make-hash-table :test 'equal))
+           (seen-commands (make-hash-table :test 'eq))
+           (maps (current-active-maps t)))
+       (dolist (map maps)
+         (unless (eq map global-map)
+           (dolist (entry (accessible-keymaps map))
+             (map-keymap
+              (lambda (event binding)
+                (when (and (symbolp binding) (commandp binding)
+                           (not (memq binding '(self-insert-command
+                                                 undefined ignore)))
+                           (< (length actions) 180))
+                  (let ((key (key-description
+                              (vconcat (car entry) (vector event)))))
+                    (unless (or (gethash key seen)
+                                (gethash binding seen-commands)
+                                (string-match-p \"[^ -~]\" key)
+                                (string-match-p \"\\\\.\\\\.\" key)
+                                (string-prefix-p \"<menu-bar>\" key)
+                                (string-prefix-p \"<tool-bar>\" key)
+                                (string-prefix-p \"<remap>\" key))
+                      (puthash key t seen)
+                      (puthash binding t seen-commands)
+                      (push (cons key (symbol-name binding)) actions)))))
+              (cdr entry)))))
+       (dolist (key '(\"C-x b\" \"C-x C-f\" \"C-x k\" \"C-x o\"
+                      \"C-x 0\" \"C-x 1\" \"C-x 2\" \"C-x 3\"
+                      \"M-x\" \"C-g\" \"C-x u\" \"C-/\"
+                      \"RET\" \"TAB\" \"DEL\" \"C-a\" \"C-e\"
+                      \"C-n\" \"C-p\" \"C-f\" \"C-b\"
+                      \"C-s\" \"C-r\" \"C-k\" \"C-w\" \"C-y\"
+                      \"M-<\" \"M->\"))
+         (let ((command (key-binding (kbd key))))
+           (when (and (symbolp command) (commandp command)
+                      (not (gethash key seen))
+                      (not (gethash command seen-commands)))
+             (puthash command t seen-commands)
+             (push (cons key (symbol-name command)) actions))))
+       (nreverse actions))")))
+
+(defun llm-test--decision-literals (instructions)
+  "Return distinct quoted literal strings from INSTRUCTIONS."
+  (let ((start 0) (values nil))
+    (while (string-match "\\\"\\([^\\\"\n]+\\)\\\"" instructions start)
+      (let ((value (match-string 1 instructions)))
+        (when (and (< (length value) 200)
+                   (not (member value values)))
+          (push value values)))
+      (setq start (match-end 0)))
+    (nreverse values)))
+
+(defun llm-test--decision-named-commands (instructions)
+  "Find interactive mode commands explicitly named in INSTRUCTIONS."
+  (let ((start 0) (commands nil))
+    (while (string-match "\\b[[:word:]-]+-mode\\b" instructions start)
+      (let* ((name (match-string 0 instructions))
+             (symbol (intern name)))
+        (when (and (commandp symbol) (not (memq symbol commands)))
+          (push symbol commands)))
+      (setq start (match-end 0)))
+    (nreverse commands)))
+
+(defun llm-test--decision-pending-setup (commands _history state)
+  "Return setup COMMANDS still pending in observed frame STATE."
+  (let* ((frame (json-parse-string state :object-type 'alist
+                                   :array-type 'list))
+         (selected (alist-get "selected-window" frame nil nil #'string=))
+         (number (alist-get "number" selected nil nil #'string=))
+         (window (seq-find
+                  (lambda (item)
+                    (equal (alist-get "number" item nil nil #'string=)
+                           number))
+                  (alist-get "windows" frame nil nil #'string=)))
+         (mode (alist-get "mode" window nil nil #'string=))
+         (minor-modes (alist-get "minor-modes" window nil nil #'string=)))
+    (seq-remove
+     (lambda (command)
+       (cond
+        ((string-prefix-p "Major mode" (or (documentation command t) ""))
+         (equal mode (symbol-name command)))
+        (t (member (if (eq command 'auto-fill-mode)
+                       "auto-fill-function"
+                     (symbol-name command))
+                   minor-modes))))
+     commands)))
+
+(defun llm-test--decision-actions (emacs-info instructions)
+  "Build decision actions for EMACS-INFO and INSTRUCTIONS."
+  (let ((actions nil))
+    (dolist (binding (llm-test--decision-key-actions emacs-info))
+      (push (list 'key (car binding)
+                  (format "Press %s (%s)" (car binding) (cdr binding)))
+            actions))
+    (dolist (literal (llm-test--decision-literals instructions))
+      (push (list 'text literal (format "Type literal text %S" literal))
+            actions))
+    (when (string-match-p "\\bsome text\\b" instructions)
+      (push (list 'text "sample text" "Type sample text") actions))
+    (when (string-match "longer than \\([0-9]+\\) characters" instructions)
+      (let ((minimum (string-to-number (match-string 1 instructions))))
+        (when (< minimum 2000)
+          (let ((sample ""))
+            (while (<= (length sample) (+ minimum 20))
+              (setq sample
+                    (concat sample
+                            "This sentence demonstrates how Emacs displays a long line. ")))
+            (setq sample (string-trim-right sample))
+            (push (list 'text sample
+                        (format
+                         "Type a sample sentence longer than %d characters"
+                         minimum))
+                  actions)))))
+    (dolist (command (llm-test--decision-named-commands instructions))
+      (push (list 'command command (format "Run %s" command)) actions))
+    (nreverse actions)))
+
+(defun llm-test--decision-act (emacs-info action)
+  "Execute ACTION in EMACS-INFO and return its result."
+  (pcase (car action)
+    ('key
+     (llm-test--eval-in-emacs
+      emacs-info
+      (format "(progn (setq unread-command-events
+                            (append unread-command-events
+                                    (listify-key-sequence (kbd %S))))
+                      \"Keys queued\")"
+              (cadr action))))
+    ('text
+     (llm-test--eval-in-emacs
+      emacs-info
+      (format "(with-current-buffer (window-buffer (selected-window))
+                 (execute-kbd-macro %S) \"Text typed\")"
+              (cadr action))))
+    ('command
+     (llm-test--eval-in-emacs
+      emacs-info
+      (format "(progn (run-at-time 0 nil (lambda ()
+                        (call-interactively '%s)))
+                      \"Command scheduled\")"
+              (cadr action))))))
+
+(defun llm-test--decision-complete-mode-setup
+    (emacs-info setup commands)
+  "Apply explicitly requested mode COMMANDS to SETUP's buffer."
+  (let* ((state (read (llm-test--eval-in-emacs
+                       emacs-info llm-test--frame-state-elisp)))
+         (frame (json-parse-string state :object-type 'alist
+                                   :array-type 'list
+                                   :null-object nil :false-object nil))
+         (selected (alist-get "selected-window" frame nil nil #'string=))
+         (buffer (alist-get "buffer" selected nil nil #'string=))
+         (minibuffer (alist-get "minibuffer" frame nil nil #'string=))
+         (target (car (llm-test--decision-literals setup))))
+    (when (and (not (alist-get "active" minibuffer nil nil #'string=))
+               (or (null target) (equal buffer target)))
+      (dolist (command
+               (llm-test--decision-pending-setup commands nil state))
+        (llm-test--log "[Decision setup] Run %s in %s" command buffer)
+        (llm-test--decision-act emacs-info (list 'command command))
+        (sit-for 0.1)))))
+
+(defun llm-test--run-decision-test (provider emacs-info setup test)
+  "Try to execute SETUP and TEST using decision PROVIDER.
+Return a test result on a confident verdict, or nil to use chat."
+  (let ((instructions (format "Setup instructions:\n%s\n\nTest to execute:\n%s"
+                              setup test))
+        (llm-warn-on-nonfree nil)
+        (required-commands (llm-test--decision-named-commands setup))
+        (history nil) (observations nil)
+        (last-state nil) (stalls 0) (result nil)
+        (step 0) (continue t))
+    (while (and continue (< step llm-test-decision-max-actions))
+      (cl-incf step)
+      (let* ((state (read (llm-test--eval-in-emacs
+                          emacs-info llm-test--frame-state-elisp)))
+             (actions (seq-take
+                       (llm-test--decision-actions emacs-info instructions)
+                       252))
+             (choices nil)
+             (number 0))
+        (when (equal state last-state)
+          (cl-incf stalls))
+        (setq last-state state)
+        (when (>= stalls 3)
+          (setq continue nil))
+        (when continue
+          (dolist (action actions)
+            (push (cons (intern (format "a%d" number)) (nth 2 action))
+                  choices)
+            (cl-incf number))
+          (setq choices (nreverse choices))
+          (setq choices
+                (append choices
+                        '((pass . "Test objective is verified in the observed state")
+                          (fail . "Observed state contradicts the test objective")
+                          (handoff . "No offered action or literal can advance the test; unlisted text or Elisp is required"))))
+          (let* ((question
+                  (make-llm-question-choice
+                   :name 'action
+                   :instructions
+                   "Choose one action that advances the setup and test.  Select pass only when the expected result is directly verified in the observed state.  Select handoff if the needed input is absent from the choices."
+                   :choices choices))
+                 (answer (alist-get 'action
+                                    (llm-decide
+                                     provider (list question)
+                                     (format "Instructions:\n%s\n\nCurrent frame:\n%s\n\nSetup commands still needed:\n%s\n\nRecent actions:\n%s"
+                                             instructions state
+                                             (mapconcat
+                                              #'symbol-name
+                                              (llm-test--decision-pending-setup
+                                               required-commands history state)
+                                              ", ")
+                                             (mapconcat #'identity
+                                                        (reverse history) "\n")))))
+                 (choice (and (llm-decision-choice-p answer)
+                              (llm-decision-choice-choice answer)))
+                 (confidence (and (llm-decision-choice-p answer)
+                                  (llm-decision-choice-confidence answer))))
+            (llm-test--log "[Decision %d] %s (%.2f)" step choice
+                           (or confidence 0.0))
+            (cond
+             ((or (not confidence) (eq choice 'handoff))
+              (setq continue nil))
+             ((memq choice '(pass fail))
+              (let ((pending
+                     (llm-test--decision-pending-setup
+                      required-commands history state)))
+                (if pending
+                    (progn
+                      (push (format "Complete setup commands: %s"
+                                    (mapconcat #'symbol-name pending ", "))
+                            history)
+                      (dolist (command pending)
+                        (when (string-prefix-p
+                               "Major mode"
+                               (or (documentation command t) ""))
+                          (llm-test--log "[Decision setup] Run %s" command)
+                          (llm-test--decision-act
+                           emacs-info (list 'command command))
+                          (sit-for 0.1))))
+                  (let* ((verification
+                          (alist-get
+                           'passed
+                           (llm-decide
+                            provider
+                            (list
+                             (make-llm-question-bool
+                              :name 'passed
+                              :instructions
+                              "Has the test actually passed, based on the observed state and actions?"
+                              :true-description
+                              "The setup and test actions were completed and the expected outcome is visible."
+                              :false-description
+                              "An action is missing, the outcome is not visible, or the result differs from the expectation."))
+                            (format "Instructions:\n%s\n\nObserved frame:\n%s\n\nObserved action trajectory:\n%s"
+                                    instructions state
+                                    (mapconcat #'identity
+                                               (reverse
+                                                (seq-take observations 10))
+                                               "\n")))))
+                         (probability
+                          (and (llm-decision-bool-p verification)
+                               (llm-decision-bool-confidence
+                                verification))))
+                    (llm-test--log "[Decision verification] %.2f"
+                                   (or probability 0.0))
+                    (when (and probability
+                               (or (and (eq choice 'pass)
+                                        (>= probability 0.8))
+                                   (and (eq choice 'fail)
+                                        (<= probability 0.2))))
+                      (setq result
+                            (make-llm-test-result
+                             :passed-p (eq choice 'pass)
+                             :reason (format
+                                      "Decision verification %.2f: %s"
+                                      probability state))))
+                    (setq continue nil)))))
+             ((< confidence llm-test-decision-min-confidence)
+              (setq continue nil))
+             (t
+              (let* ((index (and (symbolp choice)
+                                 (string-match "\\`a\\([0-9]+\\)\\'"
+                                               (symbol-name choice))
+                                 (string-to-number (match-string 1
+                                                                  (symbol-name choice)))))
+                     (action (and index (nth index actions))))
+                (if (not action)
+                    (setq continue nil)
+                  (push (nth 2 action) history)
+                  (llm-test--log "[Decision action] %s" (nth 2 action))
+                  (llm-test--decision-act emacs-info action)
+                  (sit-for 0.1)
+                  (llm-test--decision-complete-mode-setup
+                   emacs-info setup required-commands)
+                  (push (format "%s -> %s"
+                                (nth 2 action)
+                                (read (llm-test--eval-in-emacs
+                                       emacs-info
+                                       llm-test--frame-state-elisp)))
+                        observations)))))))))
+    result))
+
 (defun llm-test--run-test-async (provider prompt iteration suggestions callback)
   "Run one async iteration of the agent loop.
 PROVIDER is the LLM provider.  PROMPT is the chat prompt with tools.
@@ -1141,11 +1486,29 @@ so that Emacs remains responsive."
     (llm-test--log "======================================")
     (llm-test--log "Test: %s" (llm-test-spec-description test-spec))
     (llm-test--log "======================================")
-    (llm-test--run-test-async
-     provider prompt 1 suggestions
-     (lambda (result)
-       (setq final-result result
-             done t)))
+    (when-let* ((decision-provider (llm-test--decision-provider)))
+      (setq final-result
+            (llm-test--run-decision-test
+             decision-provider emacs-info group-setup
+             (llm-test-spec-description test-spec)))
+      (unless final-result
+        (let ((state (read (llm-test--eval-in-emacs
+                            emacs-info llm-test--frame-state-elisp))))
+          (setf (llm-chat-prompt-interaction-content
+                 (car (llm-chat-prompt-interactions prompt)))
+                (format "%s\n\nCurrent frame after decision-agent handoff:\n%s"
+                        user-message state)))))
+    (if final-result
+        (setq done t)
+      ;; The current llm development head still uses the legacy `incf'
+      ;; macro when dispatching chat tool calls.
+      (unless (fboundp 'incf)
+        (require 'cl))
+      (llm-test--run-test-async
+       (llm-test--resolve-provider provider) prompt 1 suggestions
+       (lambda (result)
+         (setq final-result result
+               done t))))
     (while (not done)
       ;; Process all events (user input, redisplay, timers, subprocess
       ;; I/O) so that Emacs remains responsive during the test.
@@ -1209,9 +1572,7 @@ INIT-FORMS is a list of elisp forms to evaluate in the subprocess at startup."
                                                    :init-forms the-init-forms)))
                                   (unwind-protect
                                       (let ((result (llm-test--run-test
-                                                     (llm-test--resolve-provider
-                                                      the-provider)
-                                                     emacs-info
+                                                     the-provider emacs-info
                                                      the-setup the-test)))
                                         (llm-test--report-result result))
                                     (llm-test--stop-emacs emacs-info))))))))))))

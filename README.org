@@ -24,7 +24,29 @@ description to the LLM as a chat prompt with a set of tools.  The LLM responds
 with tool calls, which ~llm-test~ executes and returns the results.  This
 continues in an async loop -- each iteration is one LLM request/response round
 trip -- until the agent calls ~pass-test~ or ~fail-test~, or the iteration limit
-(~llm-test-max-iterations~, default 80) is reached.
+(~llm-test-max-iterations~, default 100) is reached.
+
+** Optional decision agent
+
+With the current ~llm~ development head, set ~llm-test-decision-provider~ to a
+provider supporting ~llm-decide~.  For command-line tests, use
+~LLM_TEST_DECISION_PROVIDER_ELISP~.  For example:
+
+#+begin_src sh
+export LLM_TEST_DECISION_PROVIDER_ELISP='(progn (require (quote llm-typesafe)) (make-llm-typesafe :key (getenv "TYPESAFE_KEY")))'
+#+end_src
+
+The decision agent reads the frame and offers bound keys from active keymaps,
+quoted strings from the scenario, deterministic sample text for simple requests,
+and interactive mode commands named in the scenario.  It chooses one action at
+a time and observes the next frame, including active minor modes.  It can
+also return a pass or fail verdict.  Low confidence, repeated unchanged frames,
+or a need for unlisted input hands control to the regular chat agent, configured
+through ~llm-test-provider~ or ~LLM_TEST_PROVIDER_ELISP~.  A chat provider is
+only required if the decision agent hands off; decision-only scenarios can run
+without one.  The decision action
+limit and confidence threshold are configurable through
+~llm-test-decision-max-actions~ and ~llm-test-decision-min-confidence~.
 
 ** Available Tools
 
@@ -69,6 +91,7 @@ The frame state JSON has this structure:
       "number": 0,
       "buffer": "<buffer name>",
       "mode": "<major mode>",
+      "minor-modes": ["<active minor mode>"],
       "point": 1,
       "lines": ["<visual line 1>", "<visual line 2>"],
       "header-line": "<header line text>"
