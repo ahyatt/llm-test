@@ -156,6 +156,11 @@ To see what the agent is doing, set ~llm-test-debug~ or the
   the agent's full state at every turn to a temporary file.  The path
   to the file will be printed at the start of the test.
 
+For the decision agent, this log also shows the proposed action catalog, each
+TypeSafe choice and confidence, the exact selected action, and the frame before
+and after each action.  It records the verification confidence and any chat
+handoff.
+
 * YAML Test Format
 
 The YAML format consists of a single group with a shared setup and a list of tests.

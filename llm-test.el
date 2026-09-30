@@ -1412,6 +1412,7 @@ Return a test result on a confident verdict, or nil to use chat."
                        252))
              (choices nil)
              (number 0))
+        (llm-test--log "[Decision frame %d]\n%s" step state)
         (when (equal state last-state)
           (cl-incf stalls))
         (setq last-state state)
@@ -1522,17 +1523,18 @@ Return a test result on a confident verdict, or nil to use chat."
                 (if (not action)
                     (setq continue nil)
                   (push (nth 2 action) history)
-                  (llm-test--log "[Decision action] %s" (nth 2 action))
+                  (llm-test--log "[Decision action] %S" action)
                   (llm-test--decision-act emacs-info action)
                   (sit-for 0.1)
                   (llm-test--decision-complete-mode-setup
                    emacs-info setup required-commands)
-                  (push (format "%s -> %s"
-                                (nth 2 action)
-                                (read (llm-test--eval-in-emacs
-                                       emacs-info
-                                       llm-test--frame-state-elisp)))
-                        observations)))))))))
+                  (let ((next-state
+                         (read (llm-test--eval-in-emacs
+                                emacs-info llm-test--frame-state-elisp))))
+                    (llm-test--log "[Decision frame after action %d]\n%s"
+                                   step next-state)
+                    (push (format "%s -> %s" (nth 2 action) next-state)
+                          observations))))))))))
     result))
 
 (defun llm-test--run-test-async (provider prompt iteration suggestions callback)
