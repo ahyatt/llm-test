@@ -52,7 +52,8 @@ limit and confidence threshold are configurable through
 
 Set ~llm-test-plan-decision-actions~ to non-nil alongside a decision provider.
 Before the decision loop, the configured chat provider makes one JSON
-request for up to 12 plausible keys, commands, and exact strings to type.  The
+request for up to 12 plausible keys, commands, exact strings to type, and
+setup Elisp forms copied from the scenario.  The
 decision provider chooses from those proposals plus currently bound keys after
 each frame observation.  This lets it choose text that cannot be inferred from
 quoted strings in the YAML.  The chat provider is required for this initial
@@ -60,6 +61,8 @@ planning request and remains available for handoff.  Set
 ~llm-test-planner-provider~ or ~LLM_TEST_PLANNER_PROVIDER_ELISP~ to use a
 different chat model for planning.  Invalid individual proposals are dropped;
 if planning fails, the decision agent uses its original action catalog.
+An Elisp proposal is accepted only when its complete form appears in the YAML
+setup.
 
 For command-line experiments, add ~(setq llm-test-plan-decision-actions t)~ to
 ~LLM_TEST_PROVIDER_ELISP~ while constructing the chat provider.  The decision

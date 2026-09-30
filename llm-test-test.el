@@ -96,6 +96,21 @@ function concatenates them into a single string."
      "{\"actions\":[{\"kind\":\"command\",\"value\":\"invented-command\",\"description\":\"No command\"},{\"kind\":\"text\",\"value\":\"hello\",\"description\":\"Type hello\"}]}")
     '((text "hello" "Type hello")))))
 
+(ert-deftest llm-test-action-plan-allows-only-given-setup-form ()
+  "A planned eval action must match a complete form from setup."
+  (let ((setup "Evaluate this:\n  (progn\n    (switch-to-buffer \"test-wrap\")\n    (visual-line-mode 1))"))
+    (should
+     (equal
+      (llm-test--parse-action-plan
+       "{\"actions\":[{\"kind\":\"eval\",\"value\":\"(progn (switch-to-buffer \\\"test-wrap\\\") (visual-line-mode 1))\",\"description\":\"Create wrap buffer\"}]}"
+       setup)
+      '((eval "(progn (switch-to-buffer \"test-wrap\") (visual-line-mode 1))"
+              "Create wrap buffer"))))
+    (should-error
+     (llm-test--parse-action-plan
+      "{\"actions\":[{\"kind\":\"eval\",\"value\":\"(erase-buffer)\",\"description\":\"Erase buffer\"}]}"
+      setup))))
+
 (ert-deftest llm-test-decision-pending-setup-observes-selected-mode ()
   "Running a major mode in the wrong buffer does not complete setup."
   (let ((fundamental

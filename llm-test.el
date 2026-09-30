@@ -1231,8 +1231,31 @@ When PLAN is non-nil, use its proposed input instead of sample input."
         (push action actions)))
     (nreverse actions)))
 
-(defun llm-test--parse-action-plan (response)
-  "Validate and return action lists from planner RESPONSE."
+(defun llm-test--setup-contains-form-p (setup source)
+  "Return non-nil if SOURCE is a complete Lisp form present in SETUP."
+  (when (and (stringp setup) (stringp source))
+    (condition-case nil
+        (let* ((parsed (read-from-string source))
+               (form (car parsed))
+               (position (cdr parsed))
+               (start 0)
+               (found nil))
+          (when (string-match-p "\\`[[:space:]]*\\'"
+                                (substring source position))
+            (while (and (not found)
+                        (string-match "(" setup start))
+              (setq found
+                    (condition-case nil
+                        (equal (car (read-from-string
+                                     (substring setup (match-beginning 0))))
+                               form)
+                      (error nil)))
+              (setq start (1+ (match-beginning 0)))))
+          found)
+      (error nil))))
+
+(defun llm-test--parse-action-plan (response &optional setup)
+  "Validate and return action lists from planner RESPONSE for SETUP."
   (let* ((object (json-parse-string response :object-type 'alist
                                     :array-type 'list))
          (items (alist-get "actions" object nil nil #'string=))
@@ -1246,7 +1269,7 @@ When PLAN is non-nil, use its proposed input instead of sample input."
         (when (and (equal kind "command")
                    (member value '("RET" "TAB" "DEL")))
           (setq kind "key"))
-        (if (and (member kind '("key" "text" "command"))
+        (if (and (member kind '("key" "text" "command" "eval"))
                  (stringp value) (not (string-empty-p value))
                  (<= (length value) 1000)
                  (stringp description)
@@ -1256,7 +1279,9 @@ When PLAN is non-nil, use its proposed input instead of sample input."
                            "\\`[[:alnum:]-]+\\'" value)
                           (commandp (intern value))))
                  (or (not (equal kind "key"))
-                     (condition-case nil (kbd value) (error nil))))
+                     (condition-case nil (kbd value) (error nil)))
+                 (or (not (equal kind "eval"))
+                     (llm-test--setup-contains-form-p setup value)))
             (push (list (intern kind)
                         (if (equal kind "command") (intern value) value)
                         description)
@@ -1278,8 +1303,16 @@ When PLAN is non-nil, use its proposed input instead of sample input."
             "including buffer names and representative sample text. "
             "Use kind key for Emacs kbd syntax, text for literal typing, "
             "or command for an interactive Emacs command name. "
+            "For setup only, use kind eval to copy an Elisp form that "
+            "already appears in Setup. Do not invent or alter that form. "
             "Never label a key sequence as text. Include alternate actions "
             "only if they advance the goal and do not violate its checks. "
+            "Propose only actions to perform before inspecting the final "
+            "frame. Inspection and pass/fail are already available to the "
+            "decision agent; do not propose verification actions. A text "
+            "value must be literal content to type, never an instruction "
+            "or explanation. Do not propose newline input if the test "
+            "requires a single logical line. "
             "Descriptions must identify the action and its effect. "
             "Return only a JSON object with an actions array. Each action "
             "must have exactly kind, value, and description string fields. "
@@ -1304,7 +1337,7 @@ When PLAN is non-nil, use its proposed input instead of sample input."
     (when failure (error "Action planning failed: %s" failure))
     (unless (stringp response)
       (error "Action planning returned no text"))
-    (let ((actions (llm-test--parse-action-plan response)))
+    (let ((actions (llm-test--parse-action-plan response setup)))
       (llm-test--log "[Action plan] %d proposed actions" (length actions))
       (dolist (action actions)
         (llm-test--log "[Action plan] %S" action))
@@ -1334,7 +1367,9 @@ When PLAN is non-nil, use its proposed input instead of sample input."
       (format "(progn (run-at-time 0 nil (lambda ()
                         (call-interactively '%s)))
                       \"Command scheduled\")"
-              (cadr action))))))
+              (cadr action))))
+    ('eval
+     (llm-test--eval-in-emacs emacs-info (cadr action)))))
 
 (defun llm-test--decision-complete-mode-setup
     (emacs-info setup commands)
