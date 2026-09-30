@@ -48,6 +48,23 @@ without one.  The decision action
 limit and confidence threshold are configurable through
 ~llm-test-decision-max-actions~ and ~llm-test-decision-min-confidence~.
 
+** Experimental planned decision actions
+
+Set ~llm-test-plan-decision-actions~ to non-nil alongside a decision provider.
+Before the decision loop, the configured chat provider makes one JSON
+request for up to 12 plausible keys, commands, and exact strings to type.  The
+decision provider chooses from those proposals plus currently bound keys after
+each frame observation.  This lets it choose text that cannot be inferred from
+quoted strings in the YAML.  The chat provider is required for this initial
+planning request and remains available for handoff.  Set
+~llm-test-planner-provider~ or ~LLM_TEST_PLANNER_PROVIDER_ELISP~ to use a
+different chat model for planning.  Invalid individual proposals are dropped;
+if planning fails, the decision agent uses its original action catalog.
+
+For command-line experiments, add ~(setq llm-test-plan-decision-actions t)~ to
+~LLM_TEST_PROVIDER_ELISP~ while constructing the chat provider.  The decision
+provider still comes from ~LLM_TEST_DECISION_PROVIDER_ELISP~.
+
 ** Available Tools
 
 On each iteration the agent may call any of these tools:

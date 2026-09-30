@@ -62,6 +62,40 @@ function concatenates them into a single string."
       (should (> (length (cadr sample)) 80))
       (should-not (string-match-p "\n" (cadr sample))))))
 
+(ert-deftest llm-test-action-plan-parse-and-catalog ()
+  "Planned literal text should be offered verbatim as a decision action."
+  (let ((plan (llm-test--parse-action-plan
+               "{\"actions\":[{\"kind\":\"text\",\"value\":\"Hello, world!\",\"description\":\"Type greeting\"},{\"kind\":\"command\",\"value\":\"text-mode\",\"description\":\"Enable text mode\"}]}")))
+    (should (equal plan '((text "Hello, world!" "Type greeting")
+                          (command text-mode "Enable text mode"))))
+    (cl-letf (((symbol-function 'llm-test--decision-key-actions)
+               (lambda (_) nil)))
+      (let ((actions (llm-test--decision-actions
+                      nil "Insert some text" plan)))
+        (should (member (car plan) actions))
+        (should-not (member '(text "sample text" "Type sample text")
+                            actions))))))
+
+(ert-deftest llm-test-action-plan-rejects-invalid-actions ()
+  "Reject unsafe command names and oversized catalogs."
+  (should-error
+   (llm-test--parse-action-plan
+    "{\"actions\":[{\"kind\":\"command\",\"value\":\"foo) (bar\",\"description\":\"bad\"}]}"))
+  (should-error
+   (llm-test--parse-action-plan
+    (json-serialize
+     `(:actions ,(vconcat (make-list 25
+                                '(:kind "text" :value "x"
+                                  :description "Type x"))))))))
+
+(ert-deftest llm-test-action-plan-skips-bad-command ()
+  "One invented command must not discard useful planned text."
+  (should
+   (equal
+    (llm-test--parse-action-plan
+     "{\"actions\":[{\"kind\":\"command\",\"value\":\"invented-command\",\"description\":\"No command\"},{\"kind\":\"text\",\"value\":\"hello\",\"description\":\"Type hello\"}]}")
+    '((text "hello" "Type hello")))))
+
 (ert-deftest llm-test-decision-pending-setup-observes-selected-mode ()
   "Running a major mode in the wrong buffer does not complete setup."
   (let ((fundamental

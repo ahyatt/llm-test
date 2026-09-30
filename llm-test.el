@@ -84,6 +84,27 @@ set with `LLM_TEST_DECISION_PROVIDER_ELISP'."
   :type 'integer
   :group 'llm-test)
 
+(defcustom llm-test-plan-decision-actions nil
+  "When non-nil, ask the chat provider for a decision action catalog once.
+The decision provider then chooses among these actions as the frame changes."
+  :type 'boolean
+  :group 'llm-test)
+
+(defcustom llm-test-planner-provider nil
+  "Chat provider for the initial decision action plan.
+When nil, use the regular test chat provider.  Command-line tests may set
+`LLM_TEST_PLANNER_PROVIDER_ELISP' to a provider constructor expression."
+  :type 'sexp
+  :group 'llm-test)
+
+(defun llm-test--planner-provider (&optional provider)
+  "Return the planning provider, falling back to PROVIDER."
+  (or llm-test-planner-provider
+      (when-let* ((form (getenv "LLM_TEST_PLANNER_PROVIDER_ELISP")))
+        (unless (string-empty-p (string-trim form))
+          (llm-test--provider-from-elisp form)))
+      (llm-test--resolve-provider provider)))
+
 (defun llm-test--decision-provider ()
   "Return the configured decision provider, if any."
   (or llm-test-decision-provider
@@ -1172,19 +1193,22 @@ suggest-improvement to record it.  This is independent of pass/fail."
                    minor-modes))))
      commands)))
 
-(defun llm-test--decision-actions (emacs-info instructions)
-  "Build decision actions for EMACS-INFO and INSTRUCTIONS."
+(defun llm-test--decision-actions (emacs-info instructions &optional plan)
+  "Build decision actions for EMACS-INFO and INSTRUCTIONS.
+When PLAN is non-nil, use its proposed input instead of sample input."
   (let ((actions nil))
     (dolist (binding (llm-test--decision-key-actions emacs-info))
       (push (list 'key (car binding)
                   (format "Press %s (%s)" (car binding) (cdr binding)))
             actions))
-    (dolist (literal (llm-test--decision-literals instructions))
+    (dolist (literal (unless plan (llm-test--decision-literals instructions)))
       (push (list 'text literal (format "Type literal text %S" literal))
             actions))
-    (when (string-match-p "\\bsome text\\b" instructions)
+    (when (and (not plan) (string-match-p "\\bsome text\\b" instructions))
       (push (list 'text "sample text" "Type sample text") actions))
-    (when (string-match "longer than \\([0-9]+\\) characters" instructions)
+    (when (and (not plan)
+               (string-match "longer than \\([0-9]+\\) characters"
+                             instructions))
       (let ((minimum (string-to-number (match-string 1 instructions))))
         (when (< minimum 2000)
           (let ((sample ""))
@@ -1200,7 +1224,91 @@ suggest-improvement to record it.  This is independent of pass/fail."
                   actions)))))
     (dolist (command (llm-test--decision-named-commands instructions))
       (push (list 'command command (format "Run %s" command)) actions))
+    (dolist (action plan)
+      (unless (seq-some (lambda (existing)
+                          (equal (seq-take existing 2) (seq-take action 2)))
+                        actions)
+        (push action actions)))
     (nreverse actions)))
+
+(defun llm-test--parse-action-plan (response)
+  "Validate and return action lists from planner RESPONSE."
+  (let* ((object (json-parse-string response :object-type 'alist
+                                    :array-type 'list))
+         (items (alist-get "actions" object nil nil #'string=))
+         (actions nil))
+    (unless (and (listp items) (<= (length items) 12))
+      (error "Action plan must contain at most 12 actions"))
+    (dolist (item items)
+      (let* ((kind (alist-get "kind" item nil nil #'string=))
+             (value (alist-get "value" item nil nil #'string=))
+             (description (alist-get "description" item nil nil #'string=)))
+        (when (and (equal kind "command")
+                   (member value '("RET" "TAB" "DEL")))
+          (setq kind "key"))
+        (if (and (member kind '("key" "text" "command"))
+                 (stringp value) (not (string-empty-p value))
+                 (<= (length value) 1000)
+                 (stringp description)
+                 (<= 1 (length description) 200)
+                 (or (not (equal kind "command"))
+                     (and (string-match-p
+                           "\\`[[:alnum:]-]+\\'" value)
+                          (commandp (intern value))))
+                 (or (not (equal kind "key"))
+                     (condition-case nil (kbd value) (error nil))))
+            (push (list (intern kind)
+                        (if (equal kind "command") (intern value) value)
+                        description)
+                  actions)
+          (llm-test--log "[Action plan] Skipped invalid item: %S" item))))
+    (unless actions (error "Action plan contains no valid actions"))
+    (nreverse actions)))
+
+(defun llm-test--plan-decision-actions (provider setup test)
+  "Ask PROVIDER once for actions covering SETUP and TEST."
+  (let* ((llm-warn-on-nonfree nil)
+         (prompt
+          (llm-make-chat-prompt
+           (format "Setup:\n%s\n\nTest:\n%s" setup test)
+           :context
+           (concat
+            "Propose at most 12 concrete actions that could reasonably be "
+            "needed to perform this Emacs test. Include exact text to type, "
+            "including buffer names and representative sample text. "
+            "Use kind key for Emacs kbd syntax, text for literal typing, "
+            "or command for an interactive Emacs command name. "
+            "Never label a key sequence as text. Include alternate actions "
+            "only if they advance the goal and do not violate its checks. "
+            "Descriptions must identify the action and its effect. "
+            "Return only a JSON object with an actions array. Each action "
+            "must have exactly kind, value, and description string fields. "
+            "For example: {\"actions\":[{\"kind\":\"text\","
+            "\"value\":\"hello\",\"description\":\"Type hello\"}]}. "
+            "Do not use Markdown fences, assert the test result, or write Elisp.")
+           :max-tokens 2000))
+         (response nil) (failure nil) (finished nil)
+         (request
+          (llm-chat-async
+           provider prompt
+           (lambda (value) (setq response value finished t))
+           (lambda (type message)
+             (setq failure (format "%s: %s" type message)
+                   finished t)))))
+    (let ((deadline (+ (float-time) 45)))
+      (while (and (not finished) (< (float-time) deadline))
+        (sit-for 0.1)))
+    (unless finished
+      (llm-cancel-request request)
+      (error "Action planning timed out after 45 seconds"))
+    (when failure (error "Action planning failed: %s" failure))
+    (unless (stringp response)
+      (error "Action planning returned no text"))
+    (let ((actions (llm-test--parse-action-plan response)))
+      (llm-test--log "[Action plan] %d proposed actions" (length actions))
+      (dolist (action actions)
+        (llm-test--log "[Action plan] %S" action))
+      actions)))
 
 (defun llm-test--decision-act (emacs-info action)
   "Execute ACTION in EMACS-INFO and return its result."
@@ -1217,7 +1325,8 @@ suggest-improvement to record it.  This is independent of pass/fail."
      (llm-test--eval-in-emacs
       emacs-info
       (format "(with-current-buffer (window-buffer (selected-window))
-                 (execute-kbd-macro %S) \"Text typed\")"
+                 (atomic-change-group (execute-kbd-macro %S))
+                 \"Text typed\")"
               (cadr action))))
     ('command
      (llm-test--eval-in-emacs
@@ -1247,7 +1356,8 @@ suggest-improvement to record it.  This is independent of pass/fail."
         (llm-test--decision-act emacs-info (list 'command command))
         (sit-for 0.1)))))
 
-(defun llm-test--run-decision-test (provider emacs-info setup test)
+(defun llm-test--run-decision-test (provider emacs-info setup test
+                                           &optional plan)
   "Try to execute SETUP and TEST using decision PROVIDER.
 Return a test result on a confident verdict, or nil to use chat."
   (let ((instructions (format "Setup instructions:\n%s\n\nTest to execute:\n%s"
@@ -1262,7 +1372,8 @@ Return a test result on a confident verdict, or nil to use chat."
       (let* ((state (read (llm-test--eval-in-emacs
                           emacs-info llm-test--frame-state-elisp)))
              (actions (seq-take
-                       (llm-test--decision-actions emacs-info instructions)
+                       (llm-test--decision-actions emacs-info instructions
+                                                   plan)
                        252))
              (choices nil)
              (number 0))
@@ -1487,10 +1598,19 @@ so that Emacs remains responsive."
     (llm-test--log "Test: %s" (llm-test-spec-description test-spec))
     (llm-test--log "======================================")
     (when-let* ((decision-provider (llm-test--decision-provider)))
-      (setq final-result
-            (llm-test--run-decision-test
-             decision-provider emacs-info group-setup
-             (llm-test-spec-description test-spec)))
+      (let ((plan (when llm-test-plan-decision-actions
+                    (condition-case err
+                        (llm-test--plan-decision-actions
+                         (llm-test--planner-provider provider) group-setup
+                         (llm-test-spec-description test-spec))
+                      (error
+                       (llm-test--log "[Action plan error] %s"
+                                      (error-message-string err))
+                       nil)))))
+        (setq final-result
+              (llm-test--run-decision-test
+               decision-provider emacs-info group-setup
+               (llm-test-spec-description test-spec) plan)))
       (unless final-result
         (let ((state (read (llm-test--eval-in-emacs
                             emacs-info llm-test--frame-state-elisp))))
