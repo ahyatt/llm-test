@@ -1231,94 +1231,103 @@ When PLAN is non-nil, use its proposed input instead of sample input."
         (push action actions)))
     (nreverse actions)))
 
-(defun llm-test--setup-contains-form-p (setup source)
-  "Return non-nil if SOURCE is a complete Lisp form present in SETUP."
-  (when (and (stringp setup) (stringp source))
-    (condition-case nil
-        (let* ((parsed (read-from-string source))
-               (form (car parsed))
-               (position (cdr parsed))
-               (start 0)
-               (found nil))
-          (when (string-match-p "\\`[[:space:]]*\\'"
-                                (substring source position))
-            (while (and (not found)
-                        (string-match "(" setup start))
-              (setq found
-                    (condition-case nil
-                        (equal (car (read-from-string
-                                     (substring setup (match-beginning 0))))
-                               form)
-                      (error nil)))
-              (setq start (1+ (match-beginning 0)))))
-          found)
-      (error nil))))
-
-(defun llm-test--parse-action-plan (response &optional setup)
-  "Validate and return action lists from planner RESPONSE for SETUP."
+(defun llm-test--parse-action-plan (response &optional _setup)
+  "Validate RESPONSE as instructions and a bounded user action catalog."
+  (setq response (string-trim response))
+  (when (string-match "\\`\x60\x60\x60\\(?:json\\)?[[:space:]]*\\(\\(?:.\\|\n\\)*?\\)[[:space:]]*\x60\x60\x60\\'"
+                      response)
+    (setq response (match-string 1 response)))
   (let* ((object (json-parse-string response :object-type 'alist
-                                    :array-type 'list))
+                                  :array-type 'list))
+         (instructions (alist-get "instructions" object nil nil #'string=))
          (items (alist-get "actions" object nil nil #'string=))
-         (actions nil))
-    (unless (and (listp items) (<= (length items) 12))
-      (error "Action plan must contain at most 12 actions"))
+         actions)
+    (unless (and (stringp instructions) (< 0 (length instructions) 8001)
+                 (listp items) (< 0 (length items) 25))
+      (error "Plan requires instructions and 1 to 24 actions"))
     (dolist (item items)
-      (let* ((kind (alist-get "kind" item nil nil #'string=))
-             (value (alist-get "value" item nil nil #'string=))
-             (description (alist-get "description" item nil nil #'string=)))
-        (when (and (equal kind "command")
-                   (member value '("RET" "TAB" "DEL")))
-          (setq kind "key"))
-        (if (and (member kind '("key" "text" "command" "eval"))
-                 (stringp value) (not (string-empty-p value))
-                 (<= (length value) 1000)
-                 (stringp description)
-                 (<= 1 (length description) 200)
-                 (or (not (equal kind "command"))
-                     (and (string-match-p
-                           "\\`[[:alnum:]-]+\\'" value)
-                          (commandp (intern value))))
-                 (or (not (equal kind "key"))
-                     (condition-case nil (kbd value) (error nil)))
-                 (or (not (equal kind "eval"))
-                     (llm-test--setup-contains-form-p setup value)))
-            (push (list (intern kind)
-                        (if (equal kind "command") (intern value) value)
-                        description)
-                  actions)
-          (llm-test--log "[Action plan] Skipped invalid item: %S" item))))
-    (unless actions (error "Action plan contains no valid actions"))
-    (nreverse actions)))
+      (let ((kind (alist-get "kind" item nil nil #'string=))
+            (value (alist-get "value" item nil nil #'string=))
+            (description (alist-get "description" item nil nil #'string=)))
+        ;; Some planners express a command and its minibuffer argument
+        ;; using the command name as the kind.  Expand it into user actions.
+        (when (and (stringp kind) (commandp (intern-soft kind))
+                   (not (member kind '("eval-expression" "eval-region"
+                                       "eval-buffer" "ielm")))
+                   (stringp value) (< 0 (length value) 4001))
+          (push (list 'command (intern kind) (format "Execute %s" kind)) actions)
+          (push (list 'minibuffer-input value (format "Enter %s" value)) actions)
+          (setq kind "key" value "RET" description "Confirm minibuffer input"))
+        (unless (and (member kind '("key" "buffer-input" "minibuffer-input"
+                                   "command" "verify" "fail" "judge"))
+                     (stringp value) (< 0 (length value) 4001)
+                     (stringp description) (< 0 (length description) 501)
+                     (or (not (equal kind "command"))
+                         (and (string-match-p "\\`[[:alnum:]-]+\\'" value)
+                              (not (member value '("eval-expression" "eval-region"
+                                                   "eval-buffer" "ielm")))))
+                     (or (not (equal kind "key"))
+                         (condition-case nil (kbd value) (error nil))))
+          (error "Invalid planned action: %S" item))
+        (push (list (intern kind)
+                    (if (equal kind "command") (intern value) value)
+                    description) actions)))
+    (unless (seq-some (lambda (a) (eq (car a) 'verify)) actions)
+      (error "Plan must contain at least one Verify assertion"))
+    (list :instructions instructions :actions (delete-dups (nreverse actions)))))
+
+(defconst llm-test--action-plan-response-schema
+  '(:type "object"
+    :properties
+    (:instructions (:type "string")
+     :actions
+     (:type "array"
+      :items
+      (:type "object"
+       :properties
+       (:kind (:type "string"
+               :enum ["key" "buffer-input" "minibuffer-input"
+                      "command" "verify" "fail" "judge"])
+        :value (:type "string")
+        :description (:type "string"))
+       :required ["kind" "value" "description"]
+       :additionalProperties :false)))
+    :required ["instructions" "actions"])
+  "JSON schema for the planner's instructions and action catalog.")
 
 (defun llm-test--plan-decision-actions (provider setup test)
   "Ask PROVIDER once for actions covering SETUP and TEST."
+  (unless (memq 'json-response (llm-capabilities provider))
+    (error "Planner provider does not advertise JSON schema support"))
   (let* ((llm-warn-on-nonfree nil)
          (prompt
           (llm-make-chat-prompt
            (format "Setup:\n%s\n\nTest:\n%s" setup test)
            :context
            (concat
-            "Propose at most 12 concrete actions that could reasonably be "
-            "needed to perform this Emacs test. Include exact text to type, "
-            "including buffer names and representative sample text. "
-            "Use kind key for Emacs kbd syntax, text for literal typing, "
-            "or command for an interactive Emacs command name. "
-            "For setup only, use kind eval to copy an Elisp form that "
-            "already appears in Setup. Do not invent or alter that form. "
-            "Never label a key sequence as text. Include alternate actions "
-            "only if they advance the goal and do not violate its checks. "
-            "Propose only actions to perform before inspecting the final "
-            "frame. Inspection and pass/fail are already available to the "
-            "decision agent; do not propose verification actions. A text "
-            "value must be literal content to type, never an instruction "
-            "or explanation. Do not propose newline input if the test "
-            "requires a single logical line. "
-            "Descriptions must identify the action and its effect. "
-            "Return only a JSON object with an actions array. Each action "
-            "must have exactly kind, value, and description string fields. "
-            "For example: {\"actions\":[{\"kind\":\"text\","
-            "\"value\":\"hello\",\"description\":\"Type hello\"}]}. "
-            "Do not use Markdown fences, assert the test result, or write Elisp.")
+            "Plan this Emacs test as a finite catalog of user actions. "
+            "Return only JSON with instructions (string) and actions (array). "
+            "Instructions must derive from the YAML and explain action order, "
+            "setup requirements, and when each assertion can be verified. "
+            "Each action has kind, value, description strings. Allowed kinds: "
+            "command (interactive command name only, no arguments), "
+            "buffer-input (literal text), minibuffer-input (literal text, "
+            "without RET), key (Emacs kbd notation, e.g. RET), "
+            "verify (one assertion), fail (one contradictory outcome), "
+            "judge (failure because progress is impossible). "
+            "Use at most 24 actions. Include every required input and one "
+            "verify for EACH expected result, matching fail choices, and "
+            "a judge failure choice. Use switch-to-buffer then minibuffer-input "
+            "then RET to create/select a named buffer. Mode commands toggle; "
+            "run them only if needed. Buffer text must be literal sample "
+            "content satisfying the requested length. Never generate Elisp, "
+            "eval commands, or commands with parenthesized arguments. "
+            "Verification must wait until all setup and test actions complete. "
+            "Assertions must concern observed facts, not instructions to act. "
+            "Example action: {\"kind\":\"command\",\"value\":\"switch-to-buffer\","
+            "\"description\":\"Start selecting a buffer\"}. "
+            "Use EXACTLY the kind strings listed above.")
+           :response-format llm-test--action-plan-response-schema
            :max-tokens 2000))
          (response nil) (failure nil) (finished nil)
          (request
@@ -1337,9 +1346,11 @@ When PLAN is non-nil, use its proposed input instead of sample input."
     (when failure (error "Action planning failed: %s" failure))
     (unless (stringp response)
       (error "Action planning returned no text"))
+    (llm-test--log "[Planner response] %s" response)
     (let ((actions (llm-test--parse-action-plan response setup)))
-      (llm-test--log "[Action plan] %d proposed actions" (length actions))
-      (dolist (action actions)
+      (llm-test--log "[Action plan] %d proposed actions" (length (plist-get actions :actions)))
+      (llm-test--log "[Plan instructions] %s" (plist-get actions :instructions))
+      (dolist (action (plist-get actions :actions))
         (llm-test--log "[Action plan] %S" action))
       actions)))
 
@@ -1365,11 +1376,17 @@ When PLAN is non-nil, use its proposed input instead of sample input."
      (llm-test--eval-in-emacs
       emacs-info
       (format "(progn (run-at-time 0 nil (lambda ()
-                        (call-interactively '%s)))
+                        (with-current-buffer (window-buffer (selected-window))
+                          (call-interactively '%s))))
                       \"Command scheduled\")"
               (cadr action))))
-    ('eval
-     (llm-test--eval-in-emacs emacs-info (cadr action)))))
+    ((or 'buffer-input 'minibuffer-input)
+     (llm-test--eval-in-emacs
+      emacs-info
+      (format "(if (eq (and (active-minibuffer-window) t) %S)
+                   (progn (execute-kbd-macro %S) \"Text typed\")
+                 (error \"Wrong input context\"))"
+              (eq (car action) 'minibuffer-input) (cadr action))))))
 
 (defun llm-test--decision-complete-mode-setup
     (emacs-info setup commands)
@@ -1391,7 +1408,7 @@ When PLAN is non-nil, use its proposed input instead of sample input."
         (llm-test--decision-act emacs-info (list 'command command))
         (sit-for 0.1)))))
 
-(defun llm-test--run-decision-test (provider emacs-info setup test
+(defun llm-test--run-legacy-decision-test (provider emacs-info setup test
                                            &optional plan)
   "Try to execute SETUP and TEST using decision PROVIDER.
 Return a test result on a confident verdict, or nil to use chat."
@@ -1536,6 +1553,115 @@ Return a test result on a confident verdict, or nil to use chat."
                     (push (format "%s -> %s" (nth 2 action) next-state)
                           observations))))))))))
     result))
+
+(defun llm-test--run-decision-test (provider emacs-info setup test &optional plan)
+  "Execute PLAN through PROVIDER, retaining every action and judgment."
+  (if (not plan)
+      (llm-test--run-legacy-decision-test provider emacs-info setup test)
+    (let* ((actions (plist-get plan :actions))
+           (required (seq-filter (lambda (a) (eq (car a) 'verify)) actions))
+           (verified nil) (rejected nil) (history nil)
+           (result nil) (running t) (step 0))
+      (while (and running (< step llm-test-decision-max-actions))
+        (cl-incf step)
+        (let* ((state (read (llm-test--eval-in-emacs
+                            emacs-info llm-test--frame-state-elisp)))
+               (frame (condition-case nil
+                          (json-parse-string state :object-type 'alist
+                                             :false-object nil :null-object nil)
+                        (error nil)))
+               (minibuffer-active
+                (alist-get 'active (alist-get 'minibuffer frame)))
+               (available
+                (seq-remove
+                 (lambda (a)
+                   (or (member a verified)
+                       (equal state (cdr (assoc a rejected)))
+                       (pcase (car a)
+                         ('minibuffer-input (not minibuffer-active))
+                         ((or 'buffer-input 'command 'verify)
+                          minibuffer-active))))
+                 actions))
+               (choices (cl-loop for a in available for i from 0
+                                 collect (cons (intern (format "a%d" i))
+                                               (format "%s/%s: %s" (car a)
+                                                       (cadr a) (nth 2 a)))))
+               (context (format "YAML setup:\n%s\nTest:\n%s\nPlan:\n%s\nCurrent frame:\n%s\nFull action and judgment history:\n%s"
+                                setup test (plist-get plan :instructions) state
+                                (mapconcat #'identity (reverse history) "\n")))
+               (answer (alist-get
+                        'action
+                        (and choices
+                             (llm-decide
+                         provider
+                         (list (make-llm-question-choice
+                                :name 'action :choices choices
+                                :instructions "Choose the next action from the plan. Use the history to avoid repeating completed input or toggling enabled modes. Verify only after all setup and typing are complete. Fail only for an observed contradiction, not an unfinished step."))
+                         context))))
+               (choice (and (llm-decision-choice-p answer)
+                            (llm-decision-choice-choice answer)))
+               (confidence (and (llm-decision-choice-p answer)
+                                (llm-decision-choice-confidence answer)))
+               (index (cl-position choice choices :key #'car))
+               (action (and index (nth index available))))
+          (llm-test--log "[Decision frame %d]\n%s" step state)
+          (llm-test--log "[Decision history] %S" (reverse history))
+          (llm-test--log "[Decision choices] %S" choices)
+          (llm-test--log "[Decision %d] %s (%s)" step choice confidence)
+          (cond
+           ((or (null action) (null confidence)
+                (< confidence llm-test-decision-min-confidence))
+            (setq running nil))
+           ((memq (car action) '(fail judge))
+            (push (format "FAIL: %S" action) history)
+            (setq result (make-llm-test-result :passed-p nil
+                                              :reason (cadr action))
+                  running nil))
+           ((eq (car action) 'verify)
+            (let* ((judgment
+                    (alist-get
+                     'verified
+                     (llm-decide
+                      provider
+                      (list (make-llm-question-bool
+                             :name 'verified
+                             :instructions (format "Is this assertion supported by the observed state after completing the required setup and input? %s" (cadr action))
+                             :true-description "The assertion is visibly satisfied and required actions are complete."
+                             :false-description "The assertion is false, unobserved, or premature."))
+                      context)))
+                   (probability (and (llm-decision-bool-p judgment)
+                                     (llm-decision-bool-confidence judgment))))
+              (push (format "Verify %S: probability %s" (cadr action)
+                            probability) history)
+              (llm-test--log "[Verification] %s" (car history))
+              (if (and probability (>= probability 0.8))
+                  (progn
+                    (push action verified)
+                    (when (= (length verified) (length required))
+                      (setq result (make-llm-test-result
+                                    :passed-p t :reason
+                                    (mapconcat #'identity (reverse history) "\n"))
+                            running nil)))
+                (setf (alist-get action rejected nil nil #'equal) state))))
+           (t
+            (llm-test--log "[Decision action] %S" action)
+            (let ((outcome
+                   (condition-case err
+                       (llm-test--decision-act emacs-info action)
+                     (error
+                      (setq running nil)
+                      (llm-test--log "[Decision action error] %s"
+                                     (error-message-string err))
+                      (format "Execution error: %s"
+                              (error-message-string err))))))
+              (sit-for 0.1)
+              (let ((after (read (llm-test--eval-in-emacs
+                                 emacs-info llm-test--frame-state-elisp))))
+                (push (format "Action %S => %s\nFrame after: %s"
+                              action outcome after) history)
+                (llm-test--log "[Decision frame after action %d]\n%s"
+                               step after)))))))
+      result)))
 
 (defun llm-test--run-test-async (provider prompt iteration suggestions callback)
   "Run one async iteration of the agent loop.

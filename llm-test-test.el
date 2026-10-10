@@ -63,53 +63,180 @@ function concatenates them into a single string."
       (should-not (string-match-p "\n" (cadr sample))))))
 
 (ert-deftest llm-test-action-plan-parse-and-catalog ()
-  "Planned literal text should be offered verbatim as a decision action."
+  "Parse instructions, user actions, and distinct assertions."
   (let ((plan (llm-test--parse-action-plan
-               "{\"actions\":[{\"kind\":\"text\",\"value\":\"Hello, world!\",\"description\":\"Type greeting\"},{\"kind\":\"command\",\"value\":\"text-mode\",\"description\":\"Enable text mode\"}]}")))
-    (should (equal plan '((text "Hello, world!" "Type greeting")
-                          (command text-mode "Enable text mode"))))
-    (cl-letf (((symbol-function 'llm-test--decision-key-actions)
-               (lambda (_) nil)))
-      (let ((actions (llm-test--decision-actions
-                      nil "Insert some text" plan)))
-        (should (member (car plan) actions))
-        (should-not (member '(text "sample text" "Type sample text")
-                            actions))))))
+               "{\"instructions\":\"Type then inspect\",\"actions\":[{\"kind\":\"buffer-input\",\"value\":\"Hello\",\"description\":\"Type greeting\"},{\"kind\":\"verify\",\"value\":\"Greeting visible\",\"description\":\"Inspect greeting\"}]}")))
+    (should (equal (plist-get plan :instructions) "Type then inspect"))
+    (should (equal (car (plist-get plan :actions))
+                   '(buffer-input "Hello" "Type greeting")))))
+
+(ert-deftest llm-test-action-plan-request-uses-kind-enum-schema ()
+  "The chat planner should request a structured catalog of known kinds."
+  (let ((prompt nil)
+        (response
+         "{\"instructions\":\"Inspect\",\"actions\":[{\"kind\":\"verify\",\"value\":\"done\",\"description\":\"Check\"}]}"))
+    (cl-letf (((symbol-function 'llm-chat-async)
+               (lambda (_provider request success _error &rest _)
+                 (setq prompt request)
+                 (funcall success response)
+                 nil))
+              ((symbol-function 'llm-capabilities)
+               (lambda (_) '(json-response))))
+      (should (llm-test--plan-decision-actions nil "setup" "test")))
+    (let* ((schema (llm-chat-prompt-response-format prompt))
+           (properties (plist-get schema :properties))
+           (actions (plist-get properties :actions))
+           (items (plist-get actions :items))
+           (kind (plist-get (plist-get items :properties) :kind)))
+      (should (equal (append (plist-get kind :enum) nil)
+                     '("key" "buffer-input" "minibuffer-input"
+                       "command" "verify" "fail" "judge")))
+      (should (stringp (json-serialize schema))))))
+
+(ert-deftest llm-test-action-plan-requires-schema-capability ()
+  "Do not silently omit the schema for a provider without support."
+  (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) nil)))
+    (should-error (llm-test--plan-decision-actions nil "setup" "test"))))
 
 (ert-deftest llm-test-action-plan-rejects-invalid-actions ()
-  "Reject unsafe command names and oversized catalogs."
-  (should-error
-   (llm-test--parse-action-plan
-    "{\"actions\":[{\"kind\":\"command\",\"value\":\"foo) (bar\",\"description\":\"bad\"}]}"))
-  (should-error
-   (llm-test--parse-action-plan
-    (json-serialize
-     `(:actions ,(vconcat (make-list 25
-                                '(:kind "text" :value "x"
-                                  :description "Type x"))))))))
-
-(ert-deftest llm-test-action-plan-skips-bad-command ()
-  "One invented command must not discard useful planned text."
-  (should
-   (equal
-    (llm-test--parse-action-plan
-     "{\"actions\":[{\"kind\":\"command\",\"value\":\"invented-command\",\"description\":\"No command\"},{\"kind\":\"text\",\"value\":\"hello\",\"description\":\"Type hello\"}]}")
-    '((text "hello" "Type hello")))))
-
-(ert-deftest llm-test-action-plan-allows-only-given-setup-form ()
-  "A planned eval action must match a complete form from setup."
-  (let ((setup "Evaluate this:\n  (progn\n    (switch-to-buffer \"test-wrap\")\n    (visual-line-mode 1))"))
-    (should
-     (equal
-      (llm-test--parse-action-plan
-       "{\"actions\":[{\"kind\":\"eval\",\"value\":\"(progn (switch-to-buffer \\\"test-wrap\\\") (visual-line-mode 1))\",\"description\":\"Create wrap buffer\"}]}"
-       setup)
-      '((eval "(progn (switch-to-buffer \"test-wrap\") (visual-line-mode 1))"
-              "Create wrap buffer"))))
+  "Reject Elisp, malformed commands, and plans without assertions."
+  (dolist (action '((:kind "eval" :value "(erase-buffer)" :description "Erase")
+                    (:kind "command" :value "foo) (bar" :description "Bad")
+                    (:kind "command" :value "eval-expression" :description "Eval")
+                    (:kind "text" :value "hello" :description "Old input")))
     (should-error
      (llm-test--parse-action-plan
-      "{\"actions\":[{\"kind\":\"eval\",\"value\":\"(erase-buffer)\",\"description\":\"Erase buffer\"}]}"
-      setup))))
+      (json-serialize
+       `(:instructions "Do the test" :actions
+                       ,(vector action '(:kind "verify" :value "done"
+                                         :description "Verify")))))))
+  (should-error
+   (llm-test--parse-action-plan
+    "{\"instructions\":\"Type\",\"actions\":[{\"kind\":\"buffer-input\",\"value\":\"x\",\"description\":\"Type\"}]}")))
+
+(ert-deftest llm-test-plan-verifies-all-assertions-with-history ()
+  "Each assertion is judged separately and later decisions see the history."
+  (let* ((plan '(:instructions "Type then verify both facts"
+                 :actions ((buffer-input "abc" "Type abc")
+                           (verify "Text visible" "Check text")
+                           (verify "No newline" "Check newline"))))
+         (answers (list (make-llm-decision-choice :choice 'a0 :confidence 0.9)
+                        (make-llm-decision-choice :choice 'a1 :confidence 0.9)
+                        (make-llm-decision-bool :confidence 0.95)
+                        (make-llm-decision-choice :choice 'a1 :confidence 0.9)
+                        (make-llm-decision-bool :confidence 0.95)))
+         (contexts nil) (executed nil))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
+               (lambda (&rest _) (prin1-to-string "frame")))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ action) (push action executed) "typed"))
+              ((symbol-function 'llm-decide)
+               (lambda (_ questions context)
+                 (push context contexts)
+                 (list (cons (llm-question-name (car questions))
+                             (pop answers))))))
+      (let ((result (llm-test--run-decision-test nil nil "setup" "test" plan)))
+        (should (llm-test-result-passed-p result))
+        (should (= (length executed) 1))
+        (should (= (length contexts) 5))
+        (should (string-match-p "Text visible.*probability 0.95" (car contexts)))
+        (should (string-match-p "buffer-input" (car contexts)))))))
+
+(ert-deftest llm-test-action-plan-accepts-single-json-fence ()
+  "Accept the formatting sometimes added by chat planners."
+  (let ((json "{\"instructions\":\"Check\",\"actions\":[{\"kind\":\"verify\",\"value\":\"ok\",\"description\":\"Check\"}]}"))
+    (should (equal (llm-test--parse-action-plan json)
+                   (llm-test--parse-action-plan
+                    (concat "```json\n" json "\n```"))))
+    (should-error (llm-test--parse-action-plan (concat json " trailing")))))
+
+(ert-deftest llm-test-plan-filters-input-by-minibuffer-context ()
+  "Only offer typing actions in their corresponding input context."
+  (dolist (active '(nil t null))
+    (let ((plan '(:instructions "Select a buffer"
+                  :actions ((minibuffer-input "name" "Name")
+                            (buffer-input "text" "Text")
+                            (command switch-to-buffer "Switch")
+                            (verify "done" "Verify")
+                            (fail "wrong" "Fail")))))
+      (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
+                 (lambda (&rest _)
+                   (prin1-to-string
+                    (format "{\"minibuffer\":{\"active\":%s}}"
+                            (pcase active ('null "null") ('nil "false") (_ "true"))))))
+                ((symbol-function 'llm-decide)
+                 (lambda (_ questions _context)
+                   (let ((labels (mapcar #'cdr
+                                         (llm-question-choice-choices
+                                          (car questions)))))
+                     (should (eq (and (seq-some
+                                       (lambda (label)
+                                         (string-prefix-p "minibuffer-input/" label))
+                                       labels) t) (eq active t)))
+                     (should (eq (and (seq-some
+                                       (lambda (label)
+                                         (string-prefix-p "buffer-input/" label))
+                                       labels) t) (not (eq active t)))))
+                   nil)))
+        (should-not (llm-test--run-decision-test nil nil "" "" plan))))))
+
+(ert-deftest llm-test-action-plan-expands-command-input-and-deduplicates ()
+  "Normalize command arguments and avoid duplicate verification deadlocks."
+  (let* ((check '(:kind "verify" :value "done" :description "Check"))
+         (plan (llm-test--parse-action-plan
+                (json-serialize
+                 `(:instructions "Select then inspect" :actions
+                   ,(vector '(:kind "switch-to-buffer" :value "test-wrap"
+                              :description "Switch") check check)))))
+         (actions (plist-get plan :actions)))
+    (should (equal (mapcar #'car actions)
+                   '(command minibuffer-input key verify)))
+    (should (eq (cadar actions) 'switch-to-buffer))
+    (should (equal (cadr (nth 1 actions)) "test-wrap"))))
+
+(ert-deftest llm-test-plan-rejected-verify-informs-next-decision ()
+  "A rejected Verify is recorded, suppressed, and followed by a Fail choice."
+  (let ((calls 0))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
+               (lambda (&rest _) (prin1-to-string "frame")))
+              ((symbol-function 'llm-decide)
+               (lambda (_ questions context)
+                 (cl-incf calls)
+                 (pcase calls
+                   (1 (list (cons 'action (make-llm-decision-choice
+                                          :choice 'a0 :confidence 0.9))))
+                   (2 (list (cons 'verified (make-llm-decision-bool
+                                            :confidence 0.1))))
+                   (3
+                    (should (string-match-p "probability 0.1" context))
+                    (should (= (length (llm-question-choice-choices
+                                        (car questions))) 1))
+                    (list (cons 'action (make-llm-decision-choice
+                                         :choice 'a0 :confidence 0.9))))
+                   (_ (ert-fail "Unexpected additional decision"))))))
+      (let ((result (llm-test--run-decision-test
+                     nil nil "" ""
+                     '(:instructions "Inspect"
+                       :actions ((verify "Text wraps" "Check")
+                                 (fail "Text does not wrap" "Fail"))))))
+        (should-not (llm-test-result-passed-p result))
+        (should (= calls 3))))))
+
+(ert-deftest llm-test-plan-fail-is-terminal ()
+  "A chosen failure ends immediately without an overall pass judgment."
+  (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
+             (lambda (&rest _) (prin1-to-string "frame")))
+            ((symbol-function 'llm-decide)
+             (lambda (&rest _)
+               (list (cons 'action (make-llm-decision-choice
+                                    :choice 'a1 :confidence 0.9))))))
+    (let ((result (llm-test--run-decision-test
+                   nil nil "setup" "test"
+                   '(:instructions "Inspect"
+                     :actions ((verify "Text wraps" "Check wrap")
+                               (fail "Text did not wrap" "Fail wrap"))))))
+      (should-not (llm-test-result-passed-p result))
+      (should (equal (llm-test-result-reason result) "Text did not wrap")))))
 
 (ert-deftest llm-test-decision-pending-setup-observes-selected-mode ()
   "Running a major mode in the wrong buffer does not complete setup."
