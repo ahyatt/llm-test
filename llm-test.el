@@ -1580,6 +1580,59 @@ An ambiguous audit still requires checks during execution."
                 problems))))
     (when problems (mapconcat #'identity problems "; "))))
 
+(defconst llm-test--free-planning-instructions
+  "Design an Emacs test as ordered GOALS, with suggested user operations and
+faithful checks. The decision model chooses its route from those suggestions
+and native UI bindings; it can explore help, recover from mistakes, and
+request additional actions or literal input from chat after observing the UI.
+Return JSON instructions and stages. Each stage has goal, actions, checks.
+
+Use a few broad milestones based on the actual setup and assertions in the
+test, not a milestone for every anticipated prompt. Do not invent transient
+decoration, highlight, exact prompt wording, or arithmetic checks. Preserve
+every requested assertion, including deliberately false assertions. Where the
+test explicitly checks an intermediate result, retain that goal before
+subsequent work. Otherwise let the decision model complete the entire
+interaction and judge the requested outcome. Instructions must preserve every
+explicitly requested action and then/before/after dependency. A goal being
+visibly true is insufficient if its requested actions have not happened.
+
+Actions are useful alternatives, not mandatory scripts. Include ordinary
+routes and the literal strings needed for them. Keep prerequisites before
+dependent suggestions: positioning before searching or editing; setup before
+its use. The model may substitute equivalent user operations and choose native
+alternatives while retaining explicit requirements. Each action has kind,
+value, description, optional and context. Kinds command (interactive command
+name without arguments), key (one native Emacs kbd binding), buffer-input and
+minibuffer-input (literal text with no implicit RET). Context is buffer,
+minibuffer, or key-prompt. Describe purpose and applicability. Minibuffer
+input and confirmations are context=minibuffer; single-key confirmation
+responses are context=key-prompt. Commands and ordinary buffer typing use
+context=buffer. The optional flag is a suggestion, not an execution gate in
+this free agent.
+
+For text only known after a UI opens, use kind=request-input, value describing
+the needed visible information, and its input context. This is a declaration,
+not typing. Do not emit empty placeholders or invent unknown input. Runtime
+chat can supply that value once the frame shows it. Prompt-opening commands
+and RET still need separate choices. New buffer creation requires switch-to-
+buffer, the name, and RET. Navigation can be repeated by the decision model;
+do not enumerate every repeated key unnecessarily.
+
+Copy literal text faithfully, adding only requested hard newlines.
+Presentation indentation is not literal unless explicitly requested. Use
+native help for actual command effects, bindings and prompt formats. Do not
+invent prefixes or arguments. Use the exact keys when explicitly requested.
+Never include Elisp, evaluation commands, or file loading.
+
+Checks express the original expected results or necessary observable setup,
+one fact each. Use visible frame evidence and recorded intermediate
+observations. Fully visible bounds plus untransformed display permit checks of
+hard newlines and visual wrapping. Do not add navigation merely to prove
+already visible text. Keep assertions faithful even when they must fail. Limit
+the plan to 12 goals and 60 suggested operations and checks in total."
+  "Planning guidance for goals whose routes remain open to exploration.")
+
 (defun llm-test--plan-decision-actions
     (provider setup test &optional emacs-info)
   "Ask PROVIDER once for actions covering SETUP and TEST.
@@ -1708,6 +1761,10 @@ EMACS-INFO supplies native command help and validation inventories."
            :response-format schema
            :temperature 0
            :max-tokens 4000))
+         (_free-context
+          (when llm-test-free-decision-actions
+            (setf (llm-chat-prompt-context prompt)
+                  llm-test--free-planning-instructions)))
          (response nil) (failure nil) (finished nil)
          (request
           (llm-chat-async
@@ -2505,6 +2562,23 @@ Only returns proposals: chat never executes operations or changes assertions."
           (push action result)))
       (nreverse result))))
 
+(defun llm-test--free-observation (frame)
+  "Keep compact visible evidence from FRAME for later intermediate checks."
+  (list (cons 'selected-window (alist-get 'selected-window frame))
+        (cons 'windows
+              (mapcar
+               (lambda (window)
+                 (seq-filter
+                  (lambda (entry)
+                    (memq (car entry)
+                          '(number buffer mode point point-line point-column
+                            point-line-text visible-start visible-end point-min
+                            point-max display-transformed highlights lines)))
+                  window))
+               (append (alist-get 'windows frame) nil)))
+        (cons 'minibuffer (alist-get 'minibuffer frame))
+        (cons 'input-request (alist-get 'input-request frame))))
+
 (defun llm-test--run-free-decision-test
     (provider emacs-info setup test plan)
   "Let PROVIDER pursue PLAN goals freely through EMACS-INFO.
@@ -2514,7 +2588,7 @@ Requests missing choices from chat without exposing execution tools."
                                append (plist-get stage :actions)))
          (pool nil)
          (stage-index 0) (check-index 0) (step 0) (extensions 0)
-         (history nil) (seen nil) (last-transient nil)
+         (history nil) (seen nil) (last-observation nil)
          (last-state nil) (result nil)
          (print-escape-newlines t))
     (llm-test--eval-in-emacs
@@ -2538,8 +2612,7 @@ Requests missing choices from chat without exposing execution tools."
              (checks (seq-filter (lambda (a) (eq (car a) 'verify))
                                  (plist-get stage :actions)))
              (check (nth check-index checks))
-             (transient (list (alist-get 'minibuffer frame)
-                              (alist-get 'input-request frame)))
+             (observation (llm-test--free-observation frame))
              (catalog (llm-test--free-action-catalog
                        emacs-info stage pool frame))
              (catalog
@@ -2556,13 +2629,10 @@ Requests missing choices from chat without exposing execution tools."
                (when (< extensions llm-test-decision-max-extensions)
                  '((extend . "Request missing actions or input from chat; existing choices cannot accomplish the current goal")))
                '((stuck . "Stop: no useful operation remains and the goal cannot be judged")))))
-        (when (and (not (equal transient last-transient))
-                   (or (alist-get 'active (car transient)) (cadr transient)
-                       (alist-get 'active (car last-transient))
-                       (cadr last-transient)))
-          (push (format "Milestone %d: observed minibuffer %S; key prompt %S"
-                        (1+ stage-index) (car transient) (cadr transient)) history))
-        (setq last-transient transient last-state state)
+        (unless (equal observation last-observation)
+          (push (format "Milestone %d observed visible state: %S"
+                        (1+ stage-index) observation) history))
+        (setq last-observation observation last-state state)
         (let* ((context
                 (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations (alternatives, not a fixed script):\n%S\nPast actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nCURRENT assertion: %s\nCURRENT frame:\n%s"
                         llm-test--decision-observation-guide setup test

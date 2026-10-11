@@ -47,7 +47,7 @@ A wrong reply leaves the panel open and asks again."
   (insert "Found by exploring\n"))
 (switch-to-buffer "*scratch*")
 
-(require 'buff-menu)
+(load "buff-menu" nil t)
 (dolist (command '(Buffer-menu-this-window Buffer-menu-select
                    Buffer-menu-other-window Buffer-menu-2-window))
   (advice-add command :after

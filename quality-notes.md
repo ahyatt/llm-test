@@ -662,3 +662,19 @@ ones. Preserve fixed assertions regardless of proposal errors. Remind free
 selection that explicit setup and positioning prerequisites precede commands.
 Strengthen the exploration oracles to require genuine token acceptance and a
 native Buffer Menu selection, rather than only the final displayed text/buffer.
+
+F4 result: query-replace reached the correct final text, but failed its invented
+intermediate highlight assertion after the highlight disappeared. Runtime token
+and menu cases did not reach the agent: a fixture incorrectly required buff-menu,
+which does not provide that feature on Emacs 29.4. These two startup failures
+are implementation pilots, not evidence about the model. Preserve them separately.
+
+## F5: goal-oriented planning and retained visible evidence
+
+Hypothesis: free execution needs goal-oriented planning guidance rather than an
+ordered-script prompt with a small override. Keep broad goals tied to original
+assertions; retain intermediate goals only when explicitly requested. Do not
+invent a highlight check where the test only requests successful replacement.
+Retain compact visible observations (including highlights and buffer text) so
+later intermediate judgments can use evidence actually seen. Correct the fixture
+load and repeat the exploration pilot, then the broader suite if promising.
