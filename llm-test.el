@@ -85,8 +85,9 @@ set with `LLM_TEST_DECISION_PROVIDER_ELISP'."
   :group 'llm-test)
 
 (defcustom llm-test-plan-decision-actions nil
-  "When non-nil, ask the chat provider for a decision action catalog once.
-The decision provider then chooses among these actions as the frame changes."
+  "When non-nil, plan ordered user operations and milestone assertions.
+The chat provider plans before execution.  The decision provider then chooses
+operations and judges their results as the frame changes."
   :type 'boolean
   :group 'llm-test)
 
@@ -1309,7 +1310,7 @@ When PLAN is non-nil, use its proposed input instead of sample input."
        :additionalProperties :false)))
     :required ["instructions" "stages"]
     :additionalProperties :false)
-  "Schema with native command enums and separate milestone assertions.")
+  "Schema with operation kind enums and separate milestone assertions.")
 
 (defun llm-test--planning-reference (emacs-info setup test)
   "Read native keyboard commands and mode help for SETUP and TEST.
@@ -1354,6 +1355,10 @@ Load mode definitions without enabling modes or changing test buffers."
                                                     (or (documentation binding)
                                                         "") "\n"))) docs))))))
                       (cdr entry)))))
+               ;; M-x also accepts interactive commands without key bindings.
+               (mapatoms (lambda (symbol)
+                           (when (commandp symbol)
+                             (push (symbol-name symbol) commands))))
                (list :commands (delete-dups commands)
                      :keys (delete-dups
                             (append keys

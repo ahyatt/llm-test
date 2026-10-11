@@ -12,12 +12,12 @@ import shutil
 ROOT = Path(__file__).resolve().parents[1]
 CASES = [("visual-line-tests.yaml", 1), ("ido-tests.yaml", 1)] + [
     ("org-task-tests.yaml", index) for index in range(1, 5)
-]
+] + [("org-task-tests.yaml", 5), ("interactive-editing-tests.yaml", 1)]
 
 parser = argparse.ArgumentParser(__doc__)
 parser.add_argument("label")
 parser.add_argument("--repeats", type=int, default=1)
-parser.add_argument("--case", type=int, action="append", help="Case number, 1..6")
+parser.add_argument("--case", type=int, action="append", help="Case number, 1..8")
 parser.add_argument("--reasoning", action="store_true")
 parser.add_argument("--model", default="google/gemma-4-26b-a4b-it")
 parser.add_argument("--credentials", required=True, type=Path)

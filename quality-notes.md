@@ -235,3 +235,12 @@ as already allowed for audit defects. This should eliminate syntax errors
 without introducing runtime chat or task-specific execution logic. Teach the
 planner the existing visible-bounds/newline evidence so it does not add
 unnecessary inspection actions. Target all six correct with no runtime fallback.
+
+## Experiment 12: broader interactive tasks and timing breakdown
+
+Hypothesis: the same protocol handles Org tags/deadlines and query-replace's
+multiple prompts and interactive confirmation without runtime chat. Add two
+scenarios and independent postconditions, rather than adding task-specific agent
+logic. Record planning and decision API time separately so provider latency is
+not confused with time spent operating Emacs. Permit all native interactive
+commands, including commands reachable through M-x without key bindings.

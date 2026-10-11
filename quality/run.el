@@ -19,6 +19,17 @@
 (defvar llm-test-quality-planner-calls 0)
 (defvar llm-test-quality-fallback-calls 0)
 (defvar llm-test-quality-decision-calls 0)
+(defvar llm-test-quality-planner-seconds 0)
+(defvar llm-test-quality-decision-seconds 0)
+
+(defun llm-test-quality-time-planner (fn &rest args)
+  "Measure synchronous planning FN with ARGS, including rejected drafts."
+  (let ((start (float-time)))
+    (unwind-protect (apply fn args)
+      (cl-incf llm-test-quality-planner-seconds (- (float-time) start)))))
+
+(advice-add 'llm-test--plan-decision-actions :around
+            #'llm-test-quality-time-planner)
 
 (defun llm-test-quality-count-chat (fn &rest args)
   "Count calls to chat FN with ARGS."
@@ -31,7 +42,8 @@
 (defun llm-test-quality-count-decision (fn &rest args)
   "Count calls to decision FN with ARGS."
   (cl-incf llm-test-quality-decision-calls)
-  (let ((result (apply fn args)))
+  (let* ((start (float-time)) (result (apply fn args)))
+    (cl-incf llm-test-quality-decision-seconds (- (float-time) start))
     (llm-test--log "[Decision API result] %S" result)
     result))
 
@@ -90,6 +102,20 @@
            (`("org task editing" . 4)
             "(with-current-buffer \"project-tasks\"
                (equal (string-trim (buffer-string)) \"* DONE Write report\"))")
+           (`("org task editing" . 5)
+            "(with-current-buffer \"project-tasks\"
+               (save-excursion
+                 (goto-char (point-min))
+                 (and (equal (org-get-todo-state) \"TODO\")
+                      (equal (org-get-heading t t t t) \"Submit application\")
+                      (equal (sort (org-get-tags nil t) #'string<)
+                             '(\"urgent\" \"work\"))
+                      (string-match-p \"2030-06-15\"
+                                      (or (org-entry-get nil \"DEADLINE\") \"\")))))")
+           (`("interactive editing" . 1)
+            "(with-current-buffer \"replace-practice\"
+               (and (equal (buffer-string) \"blue green blue yellow blue\")
+                    (not (active-minibuffer-window))))")
            (_ (error "No independent oracle for %s/%s" name index)))))
     (equal "t" (llm-test--eval-in-emacs info (format "(and %s t)" code)))))
 
@@ -144,6 +170,8 @@
                         :planner_calls llm-test-quality-planner-calls
                         :fallback_chat_calls llm-test-quality-fallback-calls
                         :decision_calls llm-test-quality-decision-calls
+                        :planner_seconds llm-test-quality-planner-seconds
+                        :decision_seconds llm-test-quality-decision-seconds
                         :fallback (> llm-test-quality-fallback-calls 0)
                         :passed passed :oracle oracle
                         :correct (and oracle (eq passed (not expected-failure)))

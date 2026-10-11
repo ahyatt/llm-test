@@ -37,3 +37,10 @@ tests:
       This assertion should fail because the requested transition makes
       the heading DONE.
     expected-failure: true
+  - description: |
+      Type exactly "* TODO Submit application" at column zero.
+      Use the ordinary Org tag command to give the heading both the
+      "work" and "urgent" tags. Verify that both tags appear on the heading.
+      Use the ordinary Org deadline command and enter the absolute date
+      2030-06-15. Verify that the heading remains TODO, both tags remain,
+      and a DEADLINE entry shows 2030-06-15.
