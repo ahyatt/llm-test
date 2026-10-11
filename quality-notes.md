@@ -795,3 +795,20 @@ actually present (earlier edits missed escaped source text). Bind print-length
 and print-level to nil when serializing controller results: ambient UI print
 limits produced an ellipsis symbol and a listp error during one token recovery.
 These are controller correctness fixes, not task-specific model instructions.
+
+F12 result: 3/6 correct. The native context fix is verified by real Emacs unit
+probes, but the exploration setup described both unrelated pre-existing objects
+in a shared setup block. The planner turned those facts into additional work,
+spending both catalog requests discovering a buffer before the panel's token
+was available. It also treated startup facts as runtime prerequisites. One Org
+draft mislabeled M-< as a command and exhausted initial repair.
+
+## F13: supplied preconditions versus requested runtime work
+
+Hypothesis: make exploration setup accurately state that fixture objects are
+already supplied and require no setup visits; keep per-test object details in
+the relevant workflow. Planning and prerequisite checks must distinguish facts
+from imperative requested actions. Convert a key mislabeled as a command only
+when it resolves to a real safe native binding, preserving its actual semantics.
+Reject unknown or evaluation strings. This corrects scenario/setup ambiguity
+rather than bypassing the LLM path or reading hidden runtime values.

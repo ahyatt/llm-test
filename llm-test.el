@@ -1368,6 +1368,16 @@ PRESERVE-ACTIONS keeps repeated operations."
 	  (let ((kind (alist-get "kind" item nil nil #'string=))
 		(value (alist-get "value" item nil nil #'string=))
 		(description (alist-get "description" item nil nil #'string=)))
+            ;; A key such as M-< is occasionally mislabeled as a command.
+            ;; Only convert a real safe native binding, never arbitrary text.
+            (when (and (equal kind "command") (stringp value)
+                       (not (commandp (intern-soft value))))
+              (let ((binding (condition-case nil
+                                 (key-binding (kbd (llm-test--canonical-key value)))
+                               (error nil))))
+                (when (and (symbolp binding) (commandp binding)
+                           (llm-test--user-command-p (symbol-name binding)))
+                  (setq kind "key"))))
             ;; Some planners express a command and its minibuffer argument
             ;; using the command name as the kind.  Expand it into user actions.
             (when (and (stringp kind) (commandp (intern-soft kind))
@@ -1622,6 +1632,8 @@ line positioning, or other intermediate route details unless the original test
 explicitly asks to verify them. Put the entire interaction leading to a requested
 outcome in that goal. For example, typing text, navigating, replacing, and
 answering prompts belong together when the test only verifies the final text.
+Do not add goals to visit or inspect objects the setup states already exist.
+Those are supplied preconditions, not additional requested runtime work.
 The setup goal must include evidence that all requested setup operations happened,
 not merely a current buffer or mode that can be reached while skipping them.
 
@@ -2741,7 +2753,7 @@ Requests missing choices from chat without exposing execution tools."
                   (make-llm-question-bool
                    :name 'requirements
                    :instructions
-                   "Have the explicit original setup/actions prerequisite to the CURRENT goal and CURRENT assertion actually completed, according to the executed-action ledger and observed history? Judge only this goal and earlier prerequisites, not operations belonging to later goals. Equivalent routes count unless an exact key was requested. An end state alone cannot prove omitted required operations; verify actual execution."
+                   "Have the explicitly REQUESTED runtime setup/actions prerequisite to the CURRENT goal and CURRENT assertion actually completed, according to the executed-action ledger and observed history? Facts stated as already provided at startup are preconditions, not actions the agent must repeat or independently rediscover. Judge only this goal and earlier prerequisites, not operations belonging to later goals. Equivalent routes count unless an exact key was requested. An end state alone cannot prove omitted required operations; verify actual execution."
                    :true-description "All required current-goal operations and prerequisites have actually completed"
                    :false-description "A required current-goal operation or prerequisite is still missing")
                   (make-llm-question-choice
