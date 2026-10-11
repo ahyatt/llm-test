@@ -233,6 +233,7 @@ The YAML should contain a single group document with keys:
   "(require 'cl-lib)
 (require 'json)
 (defvar llm-test--observed-keys nil)
+(defvar llm-test--observed-modes nil)
 
 (defun llm-test--plain-string (value)
   (cond
@@ -396,7 +397,9 @@ The YAML should contain a single group document with keys:
                                                      (when (and (boundp symbol)
                                                                 (symbol-value symbol))
                                                        (symbol-name symbol)))
-                                                   minor-mode-list))))
+                                                   (delete-dups
+                                                    (append minor-mode-list
+                                                            llm-test--observed-modes))))))
                                    :point (with-current-buffer buf (point))
                                    :lines (apply #'vector (llm-test--window-lines w)))
                              (when hdr (list :header-line hdr)))))))
@@ -1889,11 +1892,20 @@ mode remapping; this can show a mode's effect even without a minor-mode indicato
         (print-escape-newlines t))
     (llm-test--eval-in-emacs
      emacs-info
-     (format "(setq llm-test--observed-keys '%S)"
+     (format "(setq llm-test--observed-keys '%S
+                    llm-test--observed-modes '%S)"
              (delete-dups
               (cl-loop for stage in stages
                        append (cl-loop for action in (plist-get stage :actions)
                                        when (eq (car action) 'key)
+                                       collect (cadr action))))
+             (delete-dups
+              (cl-loop for stage in stages
+                       append (cl-loop for action in (plist-get stage :actions)
+                                       when (and (eq (car action) 'command)
+                                                 (string-suffix-p
+                                                  "-mode" (symbol-name
+                                                           (cadr action))))
                                        collect (cadr action))))))
     (while (and running (< step llm-test-decision-max-actions))
       (cl-incf step)

@@ -10,10 +10,10 @@
 
 ;; This model supports structured output, but is absent from the generic
 ;; Gemma entry in the current llm model table.  Use its public metadata API.
-(llm-models-add :name "Gemma 4 26B A4B" :symbol 'gemma-4-26b-a4b-it
-                :regex "gemma-4-26b-a4b-it"
-                :capabilities '(generation tool-use reasoning json-response)
-                :context-length 128000)
+(dolist (model '("gemma-4-26b-a4b-it" "gemma-4-31b-it"))
+  (llm-models-add :name model :symbol (intern model) :regex model
+                  :capabilities '(generation tool-use reasoning json-response)
+                  :context-length 262144))
 
 (defvar llm-test-quality-chat-calls 0)
 (defvar llm-test-quality-planner-calls 0)
@@ -46,6 +46,16 @@
       (write-region (point-min) (point-max) file nil 'silent))))
 
 (advice-add 'llm--log :after #'llm-test-quality-save-llm-log)
+
+(defun llm-test-quality-response-metadata (_provider response)
+  "Log timing-relevant RESPONSE metadata without request headers."
+  (llm-test--log "[Chat response metadata] %S"
+                 (seq-filter (lambda (entry)
+                               (memq (car entry) '(id model provider usage)))
+                             response)))
+
+(advice-add 'llm-provider-chat-extract-result :before
+            #'llm-test-quality-response-metadata)
 
 (defun llm-test-quality-oracle (name index info)
   "Independently check scenario NAME at INDEX in subprocess INFO."
@@ -89,12 +99,14 @@
            (buffer-string)) :object-type 'plist))
        (llm-test-provider
         (make-llm-openrouter :key (plist-get credentials :openrouter)
-                             :chat-model "google/gemma-4-26b-a4b-it"
+                             :chat-model (or (getenv "LLM_TEST_QUALITY_MODEL")
+                                             "google/gemma-4-26b-a4b-it")
                              :default-chat-non-standard-params
-                             (when (getenv "LLM_TEST_QUALITY_REASONING")
-                               '(("reasoning" . ((effort . "low")))
-                                 ("provider" . ((require_parameters . t)
-                                                (sort . "throughput")))))))
+                             (append
+                              '(("provider" . ((require_parameters . t)
+                                               (sort . "throughput"))))
+                              (when (getenv "LLM_TEST_QUALITY_REASONING")
+                                '(("reasoning" . ((effort . "low"))))))))
        (llm-test-planner-provider llm-test-provider)
        (llm-test-decision-provider
         (make-llm-typesafe :key (plist-get credentials :typesafe)))

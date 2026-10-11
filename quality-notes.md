@@ -154,6 +154,22 @@ mode remapping such as Ido's C-x b without assuming every mode has a minor-mode
 indicator. Use OpenRouter reasoning effort `low` to reduce the planning budget.
 Predict a substantial improvement in both correctness and cold-run latency.
 
+Gemma's current model metadata exposes an on/off reasoning setting without
+supported effort levels or a token-budget control. The attempted `low` setting
+still took about 41 seconds for a plan and hit the 45-second timeout on another.
+The Ido check had key-routing evidence but the model did not confidently infer
+its mode state. The next observation revision includes explicitly planned mode
+variables in the existing active-mode list, including modes absent from Emacs's
+`minor-mode-list`. This is generic instrumentation, not a special Ido path.
+
+## Experiment 7: larger Gemma without reasoning
+
+Hypothesis: Gemma 4 31B can produce accurate plans without the long thinking
+phase of the 26B A4B variant. Keep supported-parameter/throughput routing and
+the same generic runtime. Observe all planned mode commands through their native
+mode variables, rather than assuming `minor-mode-list` covers global modes.
+Record actual response provider and token usage in debug traces.
+
 ## Lessons
 
 Pending measurements.
