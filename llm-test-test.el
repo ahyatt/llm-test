@@ -91,8 +91,7 @@ function concatenates them into a single string."
            (items (plist-get actions :items))
            (kind (plist-get (plist-get items :properties) :kind)))
       (should (equal (append (plist-get kind :enum) nil)
-                     '("key" "buffer-input" "minibuffer-input"
-                       "command" "verify" "fail" "judge")))
+                     '("key" "buffer-input" "minibuffer-input" "command")))
       (should (stringp (json-serialize schema))))))
 
 (ert-deftest llm-test-stage-plan-preserves-repeated-actions ()

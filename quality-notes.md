@@ -84,6 +84,22 @@ judgment remains in context, while old full frame snapshots stay in debug logs
 rather than drowning out the current observation. Handoff includes this history.
 No scenario-specific commands or state checks were added to runtime behavior.
 
+The pilot exposed another modeling problem: putting operations and verification
+in one array let Gemma use a Verify action as if it confirmed a minibuffer
+prompt. The visual case omitted RET and handed off at 6.4s; chat eventually
+recovered at 21.3s. Ido timed out in planning and its legacy path errored while
+enumerating a completion keymap. These are retained pilot failures, not evidence
+that the milestone design met the targets. Logs: `quality/runs/milestones/` and
+`quality/runs/milestones-goals/`.
+
+## Experiment 3: distinguish operations from assertions in the schema
+
+Hypothesis: distinct `actions` (four executable kinds) and `checks` (assertion
+strings) prevent the planner from substituting a check for a user operation.
+The runtime still presents Verify/Fail/unavailable choices for checks. An
+example demonstrates the complete command/input/RET protocol without adding
+any scenario-specific behavior. Predict fewer invalid plans and fallbacks.
+
 ## Lessons
 
 Pending measurements.

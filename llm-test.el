@@ -1260,32 +1260,32 @@ When PLAN is non-nil, use its proposed input instead of sample input."
 
 (defconst llm-test--action-plan-response-schema
   '(:type "object"
-	  :properties
-	  (:instructions (:type "string")
-			 :stages
-			 (:type "array"
-				:items
-				(:type "object"
-				       :properties
-				       (:goal (:type "string")
-					      :actions
-					      (:type "array"
-						     :items
-						     (:type "object"
-							    :properties
-							    (:kind (:type "string"
-									  :enum ["key" "buffer-input" "minibuffer-input"
-										 "command" "verify" "fail" "judge"])
-								   :value (:type "string")
-								   :description (:type "string")
-								   :optional (:type "boolean"))
-							    :required ["kind" "value" "description" "optional"]
-							    :additionalProperties :false)))
-				       :required ["goal" "actions"]
-				       :additionalProperties :false)))
-	  :required ["instructions" "stages"]
-	  :additionalProperties :false)
-  "JSON schema for ordered milestones and their user action catalogs.")
+    :properties
+    (:instructions (:type "string")
+     :stages
+     (:type "array"
+      :items
+      (:type "object"
+       :properties
+       (:goal (:type "string")
+        :actions
+        (:type "array"
+         :items
+         (:type "object"
+          :properties
+          (:kind (:type "string"
+                  :enum ["key" "buffer-input" "minibuffer-input" "command"])
+           :value (:type "string")
+           :description (:type "string")
+           :optional (:type "boolean"))
+          :required ["kind" "value" "description" "optional"]
+          :additionalProperties :false))
+        :checks (:type "array" :minItems 1 :items (:type "string")))
+       :required ["goal" "actions" "checks"]
+       :additionalProperties :false)))
+    :required ["instructions" "stages"]
+    :additionalProperties :false)
+  "JSON schema separating ordered operations from milestone assertions.")
 
 (defun llm-test--plan-decision-actions (provider setup test)
   "Ask PROVIDER once for actions covering SETUP and TEST."
@@ -1297,36 +1297,41 @@ When PLAN is non-nil, use its proposed input instead of sample input."
            (format "Setup:\n%s\n\nTest:\n%s" setup test)
            :context
            (concat
-            "Plan this Emacs test as ordered, observable milestones. "
-            "Return JSON with instructions and stages. Each stage has a goal "
-            "and actions. The goal MUST be an observable postcondition that "
-            "will be verified, not an instruction to act. User actions run "
-            "ONCE in their listed order; verify "
-            "actions are checked when that stage's operations finish. Put "
-            "intermediate assertions in the stage where they are visible. "
-            "Include every setup action and every expected result. Each action "
-            "has kind, value, description, optional (boolean). Kinds: command "
-            "(interactive name without arguments), buffer-input (literal text), "
-            "minibuffer-input (literal input without RET), key (kbd notation), "
-            "verify (an observable assertion), fail, judge. Every stage must "
-            "have at least one verify. Use at most 12 stages and 60 actions. "
-            "Keep milestones small but combine related operations and checks. "
-            "Typing leaves point at the end of the input. Navigate from a "
-            "known anchor: M-< is beginning of buffer, M-> is end, C-n moves "
-            "down one line, C-p up one line. Never invent a prefix argument "
-            "to navigate. Use command names or known keys. Opening a buffer "
-            "requires switch-to-buffer, minibuffer-input, then RET; split "
-            "actions at transitions into and out of prompts. Do not invent "
-            "minibuffer responses for commands that act immediately. If a "
-            "command might prompt, mark conditional responses optional=true "
-            "and state the condition in their description. All other actions "
-            "are optional=false. Toggle a mode only once. Input must be exact "
-            "literal content, with only requested newlines. Do not add trailing "
-            "newlines unless needed. Never generate Elisp or eval commands. "
-            "Verification uses the frame: lines ending with newline characters "
-            "are hard breaks; visual wraps have no newline. Do not inspect "
-            "internals or alter text to make assertions pass. A requested false "
-            "assertion must remain false; perform its actions and then fail.")
+            "Plan this Emacs test as ordered milestones. Return JSON with "
+            "instructions and stages. Each stage has goal, actions, and checks. "
+            "The actions are an ORDERED sequence of user operations to execute "
+            "ONCE. The checks are assertions about the observed state AFTER "
+            "that sequence completes. Checks never execute commands or confirm "
+            "prompts. Include every setup action and every expected result. "
+            "Check intermediate results in the stage where they are visible. "
+            "Each action has kind, value, description, optional (boolean). "
+            "Kinds: command (interactive name, no arguments), buffer-input "
+            "(literal text), minibuffer-input (literal input, no RET), key "
+            "(Emacs kbd notation). Only these four kinds execute operations. "
+            "A new buffer requires ALL THREE operations: command switch-to-buffer, "
+            "minibuffer-input with the name, and key RET. A check cannot replace "
+            "RET. Example stage: {\"goal\":\"Select work buffer\","
+            "\"actions\":[{\"kind\":\"command\",\"value\":\"switch-to-buffer\","
+            "\"description\":\"Open buffer prompt\",\"optional\":false},"
+            "{\"kind\":\"minibuffer-input\",\"value\":\"work\","
+            "\"description\":\"Type buffer name\",\"optional\":false},"
+            "{\"kind\":\"key\",\"value\":\"RET\",\"description\":\"Accept name\","
+            "\"optional\":false}],\"checks\":[\"Selected buffer is work and the minibuffer is closed\"]}. "
+            "Use at most 12 stages and 60 operations. Keep stages small. "
+            "Typing leaves point at the END of input. Navigate from known "
+            "anchors: M-< is buffer beginning, M-> end, C-n one line down, C-p "
+            "one line up. Never invent prefix arguments for navigation. Use "
+            "command names or known keys. Split at transitions into/out of "
+            "prompts. Do not invent input for commands that act immediately. "
+            "If a command might prompt, mark conditional responses optional "
+            "and describe the condition. Other operations are optional=false. "
+            "Toggle a mode only once. Literal input must include exactly the "
+            "requested newlines; add no trailing newline unless needed. Never "
+            "generate Elisp or eval commands. Inspect the frame, not internals. "
+            "Lines ending with newline characters are hard breaks; visual wraps "
+            "have no newline. A requested false assertion must remain false: "
+            "perform the requested operations and then check that assertion. "
+            "Never alter the task or text to make a check pass.")
            :response-format llm-test--action-plan-response-schema
            :max-tokens 4000))
          (response nil) (failure nil) (finished nil)
@@ -1672,6 +1677,16 @@ Return a test result on a confident verdict, or nil to use chat."
     (dolist (stage stages)
       (let* ((goal (alist-get "goal" stage nil nil #'string=))
              (items (alist-get "actions" stage nil nil #'string=))
+             (checks (alist-get "checks" stage nil nil #'string=))
+             (items
+              (append items
+                      (mapcar (lambda (check)
+                                (unless (and (stringp check)
+                                             (< 0 (length check) 1001))
+                                  (error "Invalid milestone check"))
+                                `((kind . "verify") (value . ,check)
+                                  (description . "Milestone assertion")
+                                  (optional . nil))) checks)))
              ;; The required goal is itself a milestone postcondition.
              (items (if (seq-some
                          (lambda (item)
