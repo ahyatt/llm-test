@@ -90,7 +90,7 @@
             "(with-current-buffer \"project-tasks\"
                (equal (string-trim (buffer-string)) \"* DONE Write report\"))")
            (_ (error "No independent oracle for %s/%s" name index)))))
-    (equal "t" (llm-test--eval-in-emacs info code))))
+    (equal "t" (llm-test--eval-in-emacs info (format "(and %s t)" code)))))
 
 (let* ((credentials
         (json-parse-string

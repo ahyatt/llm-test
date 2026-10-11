@@ -401,6 +401,10 @@ The YAML should contain a single group document with keys:
                                                     (append minor-mode-list
                                                             llm-test--observed-modes))))))
                                    :point (with-current-buffer buf (point))
+                                   :point-min (with-current-buffer buf (point-min))
+                                   :point-max (with-current-buffer buf (point-max))
+                                   :visible-start (window-start w)
+                                   :visible-end (window-end w t)
                                    :lines (apply #'vector (llm-test--window-lines w)))
                              (when hdr (list :header-line hdr)))))))
           (setq win-num (1+ win-num)))))
@@ -796,6 +800,14 @@ characters) are left untouched, so existing call sites such as
         (setq prev-text is-text)))
     (mapconcat #'identity (nreverse result) " ")))
 
+(defun llm-test--user-command-p (name)
+  "Return non-nil when NAME denotes a user command rather than Lisp execution."
+  (and (stringp name)
+       (string-match-p "\\`[[:alnum:]-]+\\'" name)
+       (not (string-match-p
+             "\\`\\(?:\\(?:pp-\\)?eval-\\|ielm\\'\\|load-file\\'\\)"
+             name))))
+
 (defun llm-test--make-tools (emacs-info suggestions)
   "Create the list of `llm-tool' structs for the test agent.
 EMACS-INFO is the plist from `llm-test--start-emacs'.
@@ -822,6 +834,8 @@ improvement suggestions from the agent."
 
    (make-llm-tool
     :function (lambda (callback command)
+                (unless (llm-test--user-command-p command)
+                  (error "Lisp evaluation must be supplied in initial setup"))
                 (futur-bind
                  (llm-test--eval-in-emacs-async
                   emacs-info
@@ -831,7 +845,7 @@ improvement suggestions from the agent."
                         (lambda ()
                           (with-current-buffer
                               (window-buffer (selected-window))
-                            (call-interactively '%s))))
+                            (call-interactively (intern %S)))))
                       \"Command scheduled\")"
                    command))
                  (lambda (result)
@@ -1243,8 +1257,7 @@ When PLAN is non-nil, use its proposed input instead of sample input."
             ;; Some planners express a command and its minibuffer argument
             ;; using the command name as the kind.  Expand it into user actions.
             (when (and (stringp kind) (commandp (intern-soft kind))
-                       (not (member kind '("eval-expression" "eval-region"
-					   "eval-buffer" "ielm")))
+                       (llm-test--user-command-p kind)
                        (stringp value) (< 0 (length value) 4001))
               (push (list 'command (intern kind) (format "Execute %s" kind)) actions)
               (push (list 'minibuffer-input value (format "Enter %s" value)) actions)
@@ -1254,9 +1267,7 @@ When PLAN is non-nil, use its proposed input instead of sample input."
 			 (stringp value) (< 0 (length value) 4001)
 			 (stringp description) (< 0 (length description) 501)
 			 (or (not (equal kind "command"))
-                             (and (string-match-p "\\`[[:alnum:]-]+\\'" value)
-				  (not (member value '("eval-expression" "eval-region"
-                                                       "eval-buffer" "ielm")))))
+                             (llm-test--user-command-p value))
 			 (or (not (equal kind "key"))
                              (condition-case nil (kbd value) (error nil))))
               (error "Invalid planned action: %S" item))
@@ -1293,8 +1304,15 @@ When PLAN is non-nil, use its proposed input instead of sample input."
             :additionalProperties :false)
            (:type "object"
             :properties
-            (:kind (:type "string"
-                    :enum ["key" "buffer-input" "minibuffer-input"])
+            (:kind (:type "string" :enum ["key"])
+             :value (:type "string")
+             :description (:type "string")
+             :optional (:type "boolean"))
+            :required ["kind" "value" "description" "optional"]
+            :additionalProperties :false)
+           (:type "object"
+            :properties
+            (:kind (:type "string" :enum ["buffer-input" "minibuffer-input"])
              :value (:type "string")
              :description (:type "string")
              :optional (:type "boolean"))
@@ -1308,44 +1326,56 @@ When PLAN is non-nil, use its proposed input instead of sample input."
   "Schema with native command enums and separate milestone assertions.")
 
 (defun llm-test--planning-reference (emacs-info setup test)
-  "Read native commands and mode help in EMACS-INFO for SETUP and TEST.
-Load mode definitions without enabling the modes or changing test buffers."
+  "Read native keyboard commands and mode help for SETUP and TEST.
+Load mode definitions without enabling modes or changing test buffers."
   (when emacs-info
-    (let ((modes (llm-test--decision-named-commands (concat setup "\n" test))))
-      (read
-       (llm-test--eval-in-emacs
-        emacs-info
-        (format
-         "(let ((modes '%S) commands docs)
-            (dolist (mode modes)
-              (when (autoloadp (symbol-function mode))
-                (autoload-do-load (symbol-function mode) mode))
-              (when (commandp mode)
-                (push (symbol-name mode) commands)
-                (push (format \"%%s: %%s\" mode
-                              (truncate-string-to-width
-                               (or (documentation mode) \"\") 1200)) docs)))
-            (dolist (map (cons (current-global-map)
-                              (delq nil (mapcar
-                                         (lambda (mode)
-                                           (let ((symbol (intern
-                                                          (concat (symbol-name mode) \"-map\"))))
-                                             (when (boundp symbol)
-                                               (symbol-value symbol)))) modes))))
-              (when (keymapp map)
-                (dolist (entry (accessible-keymaps map))
-                  (map-keymap
-                   (lambda (_event binding)
-                     (when (and (symbolp binding) (commandp binding))
-                       (push (symbol-name binding) commands)
-                       (unless (eq map (current-global-map))
-                         (push (format \"%%s: %%s\" binding
-                                       (car (split-string
-                                             (or (documentation binding) \"\") \"\\n\"))) docs))))
-                   (cdr entry)))))
-            (list :commands (delete-dups commands)
-                  :docs (mapconcat #'identity (delete-dups docs) \"\\n\")))"
-         modes))))))
+    (let* ((modes (llm-test--decision-named-commands (concat setup "\n" test)))
+           (code
+            `(let ((modes ',modes) commands keys docs)
+               (dolist (mode modes)
+                 (when (autoloadp (symbol-function mode))
+                   (autoload-do-load (symbol-function mode) mode))
+                 (when (commandp mode)
+                   (push (symbol-name mode) commands)
+                   (push (format "%s: %s" mode
+                                 (truncate-string-to-width
+                                  (or (documentation mode) "") 1200)) docs)))
+               (dolist (map (cons
+                            (current-global-map)
+                            (delq nil
+                                  (mapcar
+                                   (lambda (mode)
+                                     (let ((symbol (intern
+                                                    (concat (symbol-name mode)
+                                                            "-map"))))
+                                       (when (boundp symbol)
+                                         (symbol-value symbol)))) modes))))
+                 (when (keymapp map)
+                   (dolist (entry (accessible-keymaps map))
+                     (map-keymap
+                      (lambda (event binding)
+                        (when (and (or (integerp event) (symbolp event))
+                                   (symbolp binding) (commandp binding))
+                          (let ((key (key-description
+                                      (vconcat (car entry) (vector event)))))
+                            (unless (string-match-p
+                                     "mouse\\|wheel\\|drag\\|menu\\|tool-bar" key)
+                              (push key keys)
+                              (push (symbol-name binding) commands)
+                              (unless (eq map (current-global-map))
+                                (push (format "%s -> %s: %s" key binding
+                                              (car (split-string
+                                                    (or (documentation binding)
+                                                        "") "\n"))) docs))))))
+                      (cdr entry)))))
+               (list :commands (delete-dups commands)
+                     :keys (delete-dups
+                            (append keys
+                                    (cl-loop for code from 32 to 126
+                                             collect
+                                             (key-description (vector code)))))
+                     :docs (mapconcat #'identity (delete-dups docs) "\n")))))
+      (read (llm-test--eval-in-emacs emacs-info (prin1-to-string code))))))
 
 (defun llm-test--audit-action-plan (provider setup test plan)
   "Find clear requirement defects in PLAN before running SETUP and TEST.
@@ -1419,7 +1449,9 @@ An ambiguous audit is not proof of correctness; execution checks remain required
             "Typing leaves point at the END of input. Navigate from known "
             "anchors: M-< is buffer beginning, M-> end, C-n one line down, C-p "
             "one line up. Never invent prefix arguments for navigation. Use "
-            "command names or known keys. Split at transitions into/out of "
+            "command names or keys from the supplied enum. Every key action "
+            "must be ONE enum entry. Use several ordered actions for multiple "
+            "navigation keys. Split at transitions into/out of "
             "prompts. Do not invent input for commands that act immediately. "
             "If a command might prompt, mark conditional responses optional "
             "and describe the condition. Other operations are optional=false. "
@@ -1454,10 +1486,11 @@ An ambiguous audit is not proof of correctness; execution checks remain required
                                :enum)
                     (vconcat
                      (seq-remove
-                      (lambda (name)
-                        (string-match-p
-                         "\\`\\(?:\\(?:pp-\\)?eval-\\|ielm\\'\\|load-file\\'\\)"
-                         name)) commands))))))
+                      (lambda (name) (not (llm-test--user-command-p name)))
+                      commands)))
+              (setf (plist-get
+                     (plist-get (plist-get (aref variants 1) :properties) :value)
+                     :enum) (vconcat (plist-get reference :keys))))))
          (request
           (llm-chat-async
            provider prompt
@@ -1476,6 +1509,23 @@ An ambiguous audit is not proof of correctness; execution checks remain required
       (error "Action planning returned no text"))
     (llm-test--log "[Planner response] %s" response)
     (let ((plan (llm-test--parse-action-plan response setup)))
+      ;; Validate even if a provider treats the JSON schema as advisory.
+      (when reference
+        (dolist (action
+                 (if (plist-get plan :stages)
+                     (cl-loop for stage in (plist-get plan :stages)
+                              append (plist-get stage :actions))
+                   (plist-get plan :actions)))
+          (pcase (car action)
+            ('key
+             (unless (member (cadr action) (plist-get reference :keys))
+               (error "Planned key is absent from native bindings: %s"
+                      (cadr action))))
+            ('command
+             (unless (member (symbol-name (cadr action))
+                             (plist-get reference :commands))
+               (error "Planned command is absent from native bindings: %s"
+                      (cadr action)))))))
       (llm-test--log "[Plan instructions] %s" (plist-get plan :instructions))
       (llm-test--log "[Action plan] %S" plan)
       plan)))
@@ -1851,7 +1901,10 @@ minibuffer reports its prompt and literal input. Older observations in the \
 history do not describe the current frame. Verify only facts with evidence; \
 absence of evidence is not an observed contradiction. The key-bindings field \
 reports how the procedure's keys are routed in the current context, including \
-mode remapping; this can show a mode's effect even without a minor-mode indicator."
+mode remapping; this can show a mode's effect even without a minor-mode indicator. \
+Compare visible-start/end with point-min/max to establish whether all accessible \
+buffer text is visible. When the bounds match, all accessible text is on screen; \
+the lines array then provides complete evidence about hard newlines and wrapping."
   "General interpretation of decision observations.")
 
 (defun llm-test--original-test-verdict (provider setup test state history)

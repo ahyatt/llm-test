@@ -173,3 +173,18 @@ Record actual response provider and token usage in debug traces.
 ## Lessons
 
 Pending measurements.
+
+## Experiment 8: native keyboard schema and complete visible bounds
+
+Hypothesis: bound-key enums prevent invented keyboard notation, and explicit
+visible bounds let the verifier establish that it sees the whole accessible
+buffer. Normalize independent oracle results to booleans: the Ido oracle
+previously returned a buffer object and incorrectly recorded a successful run
+as false. This affects the harness only, not the agent.
+
+The first Ido draft emitted repeated optional C-x 2 actions while describing
+C-x b; the native inventory did contain C-x b. The audit rejected that draft,
+and the initial revision completed Ido without fallback at 47.4 seconds. The
+visual procedure completed correctly but a low-confidence final verdict caused
+three fallback calls (29.0 seconds). More schema constraints alone do not ensure
+accurate planning or confident judgments. Traces: `quality/runs/native-keys/`.
