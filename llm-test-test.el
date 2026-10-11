@@ -229,6 +229,19 @@ function concatenates them into a single string."
         (should (equal (plist-get stage :requirements)
                        '((selected-buffer "work"))))))))
 
+(ert-deftest llm-test-input-prerequisites-allow-visible-composition ()
+  "Typing in pieces can satisfy a literal; pre-existing or transformed text cannot."
+  (let ((frame '((selected-window (number . 0) (buffer . "work"))
+                 (windows . [((number . 0) (lines . ["first\n" "second"]))]))))
+    (should-not (llm-test--prerequisite-evidence-p
+                 '(buffer-input "first\nsecond") frame nil))
+    (should (llm-test--prerequisite-evidence-p
+             '(buffer-input "first\nsecond") frame nil t))
+    (setf (alist-get 'display-transformed
+                    (aref (alist-get 'windows frame) 0)) t)
+    (should-not (llm-test--prerequisite-evidence-p
+                 '(buffer-input "first\nsecond") frame nil t))))
+
 (ert-deftest llm-test-free-prerequisites-lock-assertions-and-survive-skip ()
   "A premature model verdict cannot bypass evidence, even after a route skip."
   (let ((calls 0) (selected nil))

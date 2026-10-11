@@ -997,3 +997,24 @@ JSON decoding uses symbol keys. The planner did supply requirements. Stop that
 invalid pilot, retain its raw logs, add string/symbol-key regression coverage,
 and amend B1 before repeating as `backbone-pilot-fixed`. These are controller
 startup failures, not model correctness results.
+
+
+B1 corrected pilot (`backbone-pilot-fixed`): **5/6 correct**, all four Fido
+runs correct, zero false passes, one catalog request, median 16.6 seconds.
+The remaining checkbox failure was introduced by exact-event input accounting:
+the planner supplied one full-text requirement but suggested typing individual
+lines and RET. The controller could not credit that composition, requested a
+full literal later, and the agent inserted duplicate text rather than repairing.
+
+## B2: input contracts permit composition and offer their literals
+
+Hypothesis: prerequisite evidence should describe required work, not require a
+particular typing granularity. Offer safe literal input requirements as choices
+alongside route suggestions. A literal input contract can also complete when
+actual typing occurred in that prerequisite phase and the current exported,
+untransformed buffer text (or minibuffer input) contains the exact required
+literal. No hidden text, generated predicate, or oracle drives completion.
+Retain original assertions to catch extra text or incorrect outcomes. This is a
+general distinction between entering content and typing it in one event.
+Prediction: retain the four corrected Fido runs and fix the composition defect;
+repeat the same six-run pilot before the full suite.

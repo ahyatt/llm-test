@@ -1876,9 +1876,10 @@ EMACS-INFO supplies native command help and validation inventories."
     (llm-test--log "[Planner response] %s" response)
     (let ((plan (llm-test--parse-action-plan response setup)))
       (when (and llm-test-free-decision-actions
-                 (seq-some (lambda (stage)
+                 (or (not (plist-get plan :stages))
+                     (seq-some (lambda (stage)
                              (not (plist-member stage :requirements)))
-                           (plist-get plan :stages)))
+                           (plist-get plan :stages))))
         (error "Free plan requires explicit prerequisite lists"))
       ;; Validate even if a provider treats the JSON schema as advisory.
       (when reference
@@ -2696,7 +2697,15 @@ Only returns proposals: chat never executes operations or changes assertions."
                         ((alist-get 'active (alist-get 'minibuffer frame))
                          "minibuffer")
                         (t "buffer")))
-         (actions (append (plist-get stage :actions) pool)))
+         (actions
+          (append (plist-get stage :actions) pool
+                  (cl-loop for requirement in (plist-get stage :requirements)
+                           when (memq (car requirement)
+                                      '(buffer-input minibuffer-input))
+                           collect (list (car requirement) (cadr requirement)
+                                         "Required literal input" nil
+                                         (if (eq (car requirement) 'buffer-input)
+                                             "buffer" "minibuffer"))))))
     (unless reader
       (dolist (binding (llm-test--decision-key-actions emacs-info))
         (when (and (llm-test--user-command-p (cdr binding))
@@ -2757,10 +2766,12 @@ Only returns proposals: chat never executes operations or changes assertions."
            (memq (car action) '(buffer-input minibuffer-input))
            (equal (nth 4 suggestion) (nth 4 action)))))
 
-(defun llm-test--prerequisite-evidence-p (requirement frame action)
+(defun llm-test--prerequisite-evidence-p
+    (requirement frame action &optional input-seen)
   "Match REQUIREMENT against FRAME or the newly executed ACTION.
-Use only exported UI facts and actual operation events, never model-generated
-predicates.  Command scheduling is invocation evidence, not outcome evidence."
+INPUT-SEEN records typing during this prerequisite phase.  Use only exported
+UI facts and actual operation events, never model-generated predicates.
+Command scheduling is invocation evidence, not outcome evidence."
   (let* ((kind (car requirement)) (value (cadr requirement))
          (selected (alist-get 'selected-window frame))
          (window (seq-find
@@ -2781,8 +2792,19 @@ predicates.  Command scheduling is invocation evidence, not outcome evidence."
                              (symbol-name (cadr action))
                            (when (and (eq (car action) 'key) (nth 5 action))
                              (symbol-name (nth 5 action)))))))
-      ((or 'key 'buffer-input 'minibuffer-input)
-       (and (eq kind (car action)) (equal value (cadr action)))))))
+      ('key (and (eq kind (car action)) (equal value (cadr action))))
+      ((or 'buffer-input 'minibuffer-input)
+       (or (and (eq kind (car action)) (equal value (cadr action)))
+           (and input-seen
+                (if (eq kind 'minibuffer-input)
+                    (let ((input (alist-get 'input (alist-get 'minibuffer frame))))
+                      (and (stringp input)
+                           (string-match-p (regexp-quote value) input)))
+                  (and window (not (alist-get 'display-transformed window))
+                       (string-match-p
+                        (regexp-quote value)
+                        (mapconcat #'identity
+                                   (append (alist-get 'lines window) nil) ""))))))))))
 
 (defun llm-test--free-action-with-binding (action frame)
   "Attach the actual native command to key ACTION using FRAME evidence."
@@ -2803,7 +2825,8 @@ from chat without exposing execution tools."
                                append (plist-get stage :actions)))
          (pool nil)
          (stage-index 0) (check-index 0) (step 0) (extensions 0)
-         (completed-suggestions nil) (requirement-index 0) (last-action nil)
+         (completed-suggestions nil) (requirement-index 0)
+         (last-action nil) (input-seen nil)
          (history nil) (executed nil) (seen nil) (last-observation nil)
          (last-state nil) (result nil)
          (print-escape-newlines t))
@@ -2832,14 +2855,15 @@ from chat without exposing execution tools."
              (_progress
               (while (and (< requirement-index (length requirements))
                           (llm-test--prerequisite-evidence-p
-                           (nth requirement-index requirements) frame last-action))
+                           (nth requirement-index requirements) frame last-action input-seen))
                 (let ((requirement (nth requirement-index requirements)))
                   (push (format "Prerequisite %d complete from UI/event evidence: %S"
                                 (1+ requirement-index) requirement) history)
                   (llm-test--log "[Prerequisite complete] %S" requirement)
                   (unless (memq (car requirement) '(selected-buffer mode-enabled))
                     (setq last-action nil)))
-                (cl-incf requirement-index)))
+                (cl-incf requirement-index)
+                (setq input-seen nil)))
              (pending-requirement (nth requirement-index requirements))
              (verdict-choices
               (cond
@@ -2957,7 +2981,8 @@ from chat without exposing execution tools."
              (cl-incf check-index)
              (when (= check-index (length checks))
                (cl-incf stage-index)
-               (setq check-index 0 completed-suggestions nil requirement-index 0)
+               (setq check-index 0 completed-suggestions nil
+                     requirement-index 0 input-seen nil)
                (when (= stage-index (length stages))
                  (setq result (make-llm-test-result
                                :passed-p t
@@ -2979,6 +3004,10 @@ from chat without exposing execution tools."
                                            return i)))
                        (push index completed-suggestions))
                      (setq last-action (llm-test--free-action-with-binding action frame))
+                     (when (and pending-requirement
+                                (eq (car pending-requirement) (car action))
+                                (memq (car action) '(buffer-input minibuffer-input)))
+                       (setq input-seen t))
                      (push (seq-take action 2) executed)
                      (push (format "Action %S => %s" action outcome) history)
                      (llm-test--log "[Free decision action] %S => %s" action outcome)
