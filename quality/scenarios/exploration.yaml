@@ -1,0 +1,19 @@
+group: UI exploration
+setup: |
+  Startup has loaded an unfamiliar panel command, llm-test-quality-open-panel,
+  and created a buffer whose dynamically chosen name begins with exploration-
+  and ends with -target. The exact buffer name and the panel's one-time token
+  are not known before execution. Start in *scratch*.
+tests:
+  - description: |
+      Run llm-test-quality-open-panel. It displays a one-time token in its
+      visible panel and asks for that token in the minibuffer. Read the token
+      from the panel, enter it, and confirm. Do not invent the token or assume
+      it was available before the panel opened.
+      Verify that the panel visibly says "Access granted" and the minibuffer
+      is closed.
+  - description: |
+      Run list-buffers to open Buffer Menu. Find the row for the buffer whose
+      name begins with exploration- and ends with -target. Use the Buffer Menu
+      interface to select that buffer, discovering useful bindings as needed.
+      Verify that this buffer is selected and contains "Found by exploring".

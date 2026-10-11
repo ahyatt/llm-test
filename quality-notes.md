@@ -626,3 +626,21 @@ are irrelevant alternatives that unnecessarily divide selection probability.
 Validate expanded key actions with key-binding in the actual test UI, rejecting
 unbound and evaluation commands. This should fix the Ido failure without lowering
 confidence or restricting native exploration. Run all eleven tasks.
+
+F2 result: 10/11 correct, zero tool fallback, three catalog requests across two
+runs. Query-replace repeatedly answered the wrong prompt while staying in an
+already satisfied prompt-opening goal. Goal inspection competed with many
+native actions and triggered unnecessary expansion; later catalog suggestions
+kept that obsolete goal alive. Traces: `quality/runs/free-goal-local/`.
+
+## F3: independently judge goal readiness, then choose free actions
+
+Hypothesis: ask separate verdict and action questions in one decision API call.
+A ready assertion advances immediately, without competing with a large action
+catalog. Unmet goals still permit native exploration. Preserve the actual
+required operations before asserting a result. Permit the initial plan to omit
+literal values that only become known when the UI opens, rather than inventing
+them. Add two real-provider exploration scenarios: a new interactive panel
+requiring a fresh runtime token, and Buffer Menu selection of a dynamically
+named buffer. Their fixtures are initialized before execution; the agent only
+uses ordinary UI actions, and independent oracles never drive it.

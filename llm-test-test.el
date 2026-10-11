@@ -172,10 +172,13 @@ function concatenates them into a single string."
               ((symbol-function 'llm-decide)
                (lambda (_ _ _)
                  (cl-incf calls)
-                 (list (cons 'action
+                 (list (cons 'verdict
                              (make-llm-decision-choice
-                              :choice (pcase calls (1 'a1) (2 'check) (_ 'verify))
-                              :confidence 0.95))))))
+                              :choice (if (= calls 1) 'continue 'verify)
+                              :confidence 0.95))
+                       (cons 'action
+                             (make-llm-decision-choice
+                              :choice 'a1 :confidence 0.95))))))
       (should
        (llm-test-result-passed-p
         (llm-test--run-free-decision-test
@@ -186,7 +189,7 @@ function concatenates them into a single string."
                                (buffer-input "wanted" "Type" nil "buffer")
                                (verify "Wanted visible" "Check" nil))))))))
       (should (equal executed '("wanted")))
-      (should (= calls 3)))))
+      (should (= calls 2)))))
 
 (ert-deftest llm-test-catalog-extension-rejects-elisp-and-assertions ()
   "Chat catalog responses cannot add evaluation or modify verification goals."

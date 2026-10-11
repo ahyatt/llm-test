@@ -1542,7 +1542,10 @@ An ambiguous audit still requires checks during execution."
              :false-description "A concrete original assertion or input constraint is changed or violated.")
             (make-llm-question-bool
              :name 'coverage
-             :instructions "Does the plan include all explicitly requested setup, actions, prompt confirmations, and expected results?"
+             :instructions
+             (if llm-test-free-decision-actions
+                 "Do the ordered goals and assertions cover all requested setup, actions and expected results? Suggested operations can omit inputs only known after the UI opens: the agent can request them at runtime. Do not reject a faithful goal because its uncertain route is not fully scripted."
+               "Does the plan include all explicitly requested setup, actions, prompt confirmations, and expected results?")
              :true-description "Every required part is included; equivalent user actions are allowed."
              :false-description "A specific required part is missing.")
             (make-llm-question-bool
@@ -1674,7 +1677,17 @@ EMACS-INFO supplies native command help and validation inventories."
             "Commands may ask for single-key answers in the echo area without "
             "opening a minibuffer. The frame's input-request describes these "
             "prompts. Do not require an active minibuffer for a single-key "
-            "confirmation; plan a key response.")
+            "confirmation; plan a key response."
+            (when llm-test-free-decision-actions
+              (concat
+               " This run supports free decision exploration and runtime "
+               "catalog expansion. Stages are ordered goals; their operations "
+               "are useful suggestions, not mandatory scripts. For values "
+               "known only after a UI opens, OMIT the unknown literal input "
+               "rather than inventing it. The decision agent can request "
+               "additional actions and literal text from chat after observing "
+               "the UI. Include the requested observable assertions and "
+               "useful initial operations, even when the route is uncertain.")))
            :response-format schema
            :temperature 0
            :max-tokens 4000))
@@ -2473,8 +2486,8 @@ Requests missing choices from chat without exposing execution tools."
                                append (plist-get stage :actions)))
          (pool nil)
          (stage-index 0) (check-index 0) (step 0) (extensions 0)
-         (checking nil) (history nil) (seen nil) (last-transient nil)
-         (last-state nil) (deferred-check nil) (result nil)
+         (history nil) (seen nil) (last-transient nil)
+         (last-state nil) (result nil)
          (print-escape-newlines t))
     (llm-test--eval-in-emacs
      emacs-info
@@ -2499,30 +2512,22 @@ Requests missing choices from chat without exposing execution tools."
              (check (nth check-index checks))
              (transient (list (alist-get 'minibuffer frame)
                               (alist-get 'input-request frame)))
-             (catalog (unless checking
-                        (llm-test--free-action-catalog
-                         emacs-info stage pool frame)))
+             (catalog (llm-test--free-action-catalog
+                       emacs-info stage pool frame))
              (catalog
               (seq-remove
                (lambda (a) (>= (cl-count (list stage-index state
                                                (seq-take a 2))
                                         seen :test #'equal) 2)) catalog))
              (choices
-              (if checking
-                  `((verify . ,(format "Verify/%s" (cadr check)))
-                    (fail . ,(format "Fail/Observed contradiction: %s"
-                                     (cadr check)))
-                    (continue . "Continue acting: required actions or evidence are still missing"))
-                (append
-                 (cl-loop for a in catalog for i from 0
-                          collect (cons (intern (format "a%d" i))
-                                        (format "%s/%s: %s"
-                                                (car a) (cadr a) (nth 2 a))))
-                 (unless (equal deferred-check state)
-                   `((check . ,(format "Inspect current assertion: %s. Choose only after its required operations are complete"
-                                       (cadr check)))))
-                 (when (< extensions llm-test-decision-max-extensions)
-                   '((extend . "Request missing actions or input from chat; existing choices cannot accomplish the current goal")))))))
+              (append
+               (cl-loop for a in catalog for i from 0
+                        collect (cons (intern (format "a%d" i))
+                                      (format "%s/%s: %s"
+                                              (car a) (cadr a) (nth 2 a))))
+               (when (< extensions llm-test-decision-max-extensions)
+                 '((extend . "Request missing actions or input from chat; existing choices cannot accomplish the current goal")))
+               '((stuck . "Stop: no useful operation remains and the goal cannot be judged")))))
         (when (and (not (equal transient last-transient))
                    (or (alist-get 'active (car transient)) (cadr transient)
                        (alist-get 'active (car last-transient))
@@ -2538,18 +2543,31 @@ Requests missing choices from chat without exposing execution tools."
                         (mapconcat #'identity (reverse history) "\n")
                         (1+ stage-index) (length stages) (plist-get stage :goal)
                         (cadr check) state))
+               (answers
+                (llm-decide
+                 provider
+                 (list
+                  (make-llm-question-choice
+                   :name 'verdict
+                   :choices
+                   `((verify . ,(format "Verify/%s" (cadr check)))
+                     (fail . ,(format "Fail/Observed contradiction: %s"
+                                      (cadr check)))
+                     (continue . "Continue acting: required operations or evidence are still missing"))
+                   :instructions
+                   "Judge the CURRENT assertion using current and recorded observations. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction AFTER the required actions, not an unmet goal while still working. Continue when more action or evidence is needed. Suggested operations may be replaced by equivalent user actions, but every explicitly requested operation must happen. Never change a false assertion to make it pass.")
+                  (make-llm-question-choice
+                   :name 'action :choices choices
+                   :instructions
+                   "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Suggestions are not a fixed sequence: navigate, recover, inspect help or use native UI actions as needed. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. A key may have different effects in different modes. Request expansion only when necessary input or operations are missing."))
+                 context))
+               (verdict (alist-get 'verdict answers))
                (answer
-                (alist-get
-                 'action
-                 (llm-decide
-                  provider
-                  (list (make-llm-question-choice
-                         :name 'action :choices choices
-                         :instructions
-                         (if checking
-                             "Judge this assertion using current and recorded observations. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction after the required actions, not an unmet goal while still working. Continue when more action or evidence is needed. Never change a false assertion to make it pass."
-                           "Choose any useful user operation toward the CURRENT goal. Suggestions are not a fixed sequence: navigate, recover, inspect help or use native UI actions as needed. Preserve the original test's explicit ordering and key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. A key may have different effects in different modes. Inspect the assertion once its required actions are complete and evidence is available. Request expansion only when necessary input or operations are missing.")))
-                  context)))
+                (if (and (llm-decision-choice-p verdict)
+                         (memq (llm-decision-choice-choice verdict) '(verify fail))
+                         (>= (llm-decision-choice-confidence verdict)
+                             llm-test-decision-min-confidence))
+                    verdict (alist-get 'action answers)))
                (choice (and (llm-decision-choice-p answer)
                             (llm-decision-choice-choice answer)))
                (confidence (and (llm-decision-choice-p answer)
@@ -2557,10 +2575,13 @@ Requests missing choices from chat without exposing execution tools."
           (llm-test--log "[Free decision context %d]\n%s" step context)
           (llm-test--log "[Free decision choices] %S" choices)
           (llm-test--log "[Free decision %d] %s (%s)" step choice confidence)
-          (when (or (not (assq choice choices)) (not confidence)
+          (when (or (not (or (assq choice choices) (memq choice '(verify fail)))) (not confidence)
                     (< confidence llm-test-decision-min-confidence))
             (setq choice 'extend))
           (pcase choice
+            ('stuck
+             (setq result (make-llm-test-result
+                           :passed-p nil :reason "No useful action remains")))
             ('extend
              (if (>= extensions llm-test-decision-max-extensions)
                  (setq result (make-llm-test-result
@@ -2568,11 +2589,9 @@ Requests missing choices from chat without exposing execution tools."
                (cl-incf extensions)
                (let ((extra (llm-test--extend-decision-catalog
                              (llm-test--planner-provider) emacs-info context)))
-                 (setq pool (append extra pool) checking nil deferred-check nil)
+                 (setq pool (append extra pool))
                  (push (format "Requested catalog expansion %d: %S"
                                extensions extra) history))))
-            ('check (setq checking t))
-            ('continue (setq checking nil deferred-check state))
             ('fail
              (setq result (make-llm-test-result
                            :passed-p nil
@@ -2582,7 +2601,6 @@ Requests missing choices from chat without exposing execution tools."
              (push (format "Verify %S: confidence %s" (cadr check) confidence)
                    history)
              (cl-incf check-index)
-             (setq checking nil deferred-check nil)
              (when (= check-index (length checks))
                (cl-incf stage-index)
                (setq check-index 0)

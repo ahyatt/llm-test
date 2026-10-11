@@ -15,12 +15,14 @@ CASES = [("visual-line-tests.yaml", 1), ("ido-tests.yaml", 1)] + [
     ("org-task-tests.yaml", index) for index in range(1, 5)
 ] + [("org-task-tests.yaml", 5), ("interactive-editing-tests.yaml", 1),
      ("fido-mode-tests.yaml", 1), ("fido-mode-tests.yaml", 2),
-     ("basic-editing-tests.yaml", 2)]
+     ("basic-editing-tests.yaml", 2),
+     ("../quality-scenarios/exploration.yaml", 1),
+     ("../quality-scenarios/exploration.yaml", 2)]
 
 parser = argparse.ArgumentParser(__doc__)
 parser.add_argument("label")
 parser.add_argument("--repeats", type=int, default=1)
-parser.add_argument("--case", type=int, action="append", help="Case number, 1..11")
+parser.add_argument("--case", type=int, action="append", help="Case number, 1..13")
 parser.add_argument("--reasoning", action="store_true")
 parser.add_argument("--free", action="store_true", help="Free decision actions")
 parser.add_argument("--routing", choices=["throughput", "latency"],
@@ -36,6 +38,9 @@ snapshot = out / "source"
 snapshot.mkdir(exist_ok=True)
 shutil.copy2(ROOT / "llm-test.el", snapshot / "llm-test.el")
 shutil.copy2(ROOT / "quality" / "run.el", snapshot / "run.el")
+shutil.copy2(ROOT / "quality" / "fixtures.el", snapshot / "fixtures.el")
+shutil.copytree(ROOT / "quality" / "scenarios", snapshot / "quality-scenarios",
+                dirs_exist_ok=True)
 shutil.copytree(ROOT / "testscripts", snapshot / "testscripts", dirs_exist_ok=True)
 source_hash = hashlib.sha256((snapshot / "llm-test.el").read_bytes()).hexdigest()
 emacs_version = subprocess.check_output(["emacs", "--version"], text=True).splitlines()[0]

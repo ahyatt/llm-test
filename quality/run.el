@@ -149,6 +149,15 @@
             "(with-current-buffer \"test-buffer\"
                (and (eq major-mode 'text-mode) (zerop (buffer-size))
                     (consp buffer-undo-list)))")
+           (`("UI exploration" . 1)
+            "(and (not (active-minibuffer-window))
+                  (equal (buffer-name) \"*Exploration Panel*\")
+                  (string-match-p \"Access granted\" (buffer-string))
+                  llm-test-quality-panel-token)")
+           (`("UI exploration" . 2)
+            "(and (get-buffer \"*Buffer List*\")
+                  (equal (buffer-name) llm-test-quality-target-name)
+                  (string-match-p \"Found by exploring\" (buffer-string)))")
            (_ (error "No independent oracle for %s/%s" name index)))))
     (equal "t" (llm-test--eval-in-emacs info (format "(and %s t)" code)))))
 
@@ -184,7 +193,12 @@
        (index (string-to-number (or (getenv "LLM_TEST_QUALITY_INDEX") "1")))
        (group (llm-test--parse-yaml-file file))
        (spec (nth (1- index) (llm-test-group-tests group)))
-       (info (llm-test--start-emacs))
+       (info (llm-test--start-emacs
+              :init-forms
+              (when (equal (llm-test-group-name group) "UI exploration")
+                `((load ,(expand-file-name
+                          "fixtures.el" (file-name-directory load-file-name))
+                        nil t)))))
        (start (float-time))
        (record nil))
   (with-temp-file (getenv "LLM_TEST_QUALITY_PROCESS")
