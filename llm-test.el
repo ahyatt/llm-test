@@ -465,7 +465,8 @@ The YAML should contain a single group document with keys:
                                    :visible-start (window-start w)
                                    :visible-end (window-end w t)
                                    :display-transformed
-                                   (llm-test--window-display-transformed-p w)
+                                   (or (llm-test--window-display-transformed-p w)
+                                       json-false)
                                    :highlights (llm-test--window-highlights w)
                                    :lines (apply #'vector (llm-test--window-lines w)))
                              (llm-test--window-point-state w)
@@ -493,7 +494,10 @@ The YAML should contain a single group document with keys:
                              (with-current-buffer (window-buffer mini-win)
                                (list :active t
                                      :prompt (or (minibuffer-prompt) \"\")
-                                     :input (minibuffer-contents-no-properties)))
+                                     :input (minibuffer-contents-no-properties)
+                                     :display
+                                     (llm-test--window-contents-range
+                                      mini-win (point-min) (point-max))))
                            (list :active nil))
              :message msg)))))"
   "Elisp code to be loaded in the test Emacs to support frame state capture.")
@@ -1568,6 +1572,9 @@ EMACS-INFO supplies native command help and validation inventories."
             "that sequence completes. Checks never execute commands or confirm "
             "prompts. Include every setup action and every expected result. "
             "Check intermediate results in the stage where they are visible. "
+            "Copy the original expected assertions verbatim where possible. "
+            "Keep each check to one observable fact. Do not invent computed "
+            "length, column, or arithmetic assertions absent from the test. "
             "Checks must express the original assertions or the observable state "
             "needed for the next operation. Add no highlight, decoration, or "
             "exact prompt-wording assertions unless the test requires them. "
@@ -2061,7 +2068,8 @@ A newline character at the end of an entry is a hard buffer newline; entries \
 without it indicate visual wrapping. Point is a character offset; point-line \
 is the logical line number (starting at 1), point-column the column, and \
 point-line-text the visible text at point. The active \
-minibuffer reports its prompt and literal input. An input-request describes a \
+minibuffer reports its prompt, literal input, and rendered display (including \
+inline completion candidates). An input-request describes a \
 single-key prompt, such as a confirmation, even without an active minibuffer. \
 Its prompt is the echo-area text while the command waits for a key. While \
 input-request is present, keys go directly to that reader; normal command-map \
@@ -2151,12 +2159,14 @@ or transient matches."
                 (append
                  (cl-loop for check in checks for i from 0
                           unless (memq i verified)
-                          collect (cons (intern (format "v%d" i))
-                                        (format "Verify/%s: %s"
-                                                (cadr check) (nth 2 check)))
-                          and collect (cons (intern (format "f%d" i))
-                                            (format "Fail/Observed contradiction of: %s"
-                                                    (cadr check))))
+                          return
+                          (list
+                           (cons (intern (format "v%d" i))
+                                 (format "Verify/%s: %s"
+                                         (cadr check) (nth 2 check)))
+                           (cons (intern (format "f%d" i))
+                                 (format "Fail/Observed contradiction of: %s"
+                                         (cadr check)))))
                  '((unobserved . "Handoff: required evidence is not visible; neither Verify nor Fail is justified")))))
              (context
               (format "%s\nSetup:\n%s\nTest:\n%s\nPlan instructions:\n%s\nPrevious action and judgment history (past observations):\n%s\nCURRENT milestone %d/%d: %s\nCompleted operations in this milestone: %d/%d\nOrdered operations in this milestone:\n%s\nCURRENT frame:\n%s"

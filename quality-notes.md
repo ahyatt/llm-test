@@ -364,3 +364,20 @@ instructions with ordinary user operations; no agent-specific behavior is added.
 Run all eleven cases repeatedly with fresh initial planning and fresh Emacs.
 Snapshot the harness and YAML as well as the library, and record the source hash,
 model, thinking setting, and Emacs version for reproducibility.
+
+## Experiment 21: mutually exclusive verification choices and minibuffer display
+
+Hypothesis: check one assertion at a time. Previously multiple simultaneously
+true Verify choices split probability mass, making selection confidence low
+although none of the assertions was doubtful. In the repeated run, Passport
+checked and Tickets unchecked received 0.43/0.44, causing a needless handoff.
+One Verify/Fail/unavailable question per assertion removes this ambiguity without
+lowering thresholds or changing assertions.
+
+Render the minibuffer's visible display, including inline completion overlays.
+Fido candidates were visible to a user but missing from prompt/input-only
+observations. Encode display-transformed as an explicit boolean rather than null.
+Ask the planner to retain original assertion wording and avoid unrequested
+arithmetic checks. The confirmation run so far is correct on every completed
+case, but its fallback rate is above target; these changes address the observed
+causes, not the numerical threshold.

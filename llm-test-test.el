@@ -766,6 +766,53 @@ function concatenates them into a single string."
                nil)))
     (should-error (llm-test--plan-decision-actions nil "" "" t))))
 
+(ert-deftest llm-test-minibuffer-input-preserves-literal-text ()
+  "Completion keys must not consume spaces or punctuation in literal input."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (progn
+          (llm-test--eval-in-emacs
+           info "(progn (setq kill-ring '(\"original\"))
+                  (run-at-time 0 nil (lambda ()
+                    (completing-read \"Value: \" nil))))")
+          (sit-for 0.1)
+          (llm-test--decision-act info '(minibuffer-input "foo bar?" "Reply"))
+          (let* ((state (read (llm-test--eval-in-emacs
+                              info llm-test--frame-state-elisp)))
+                 (frame (json-parse-string state :object-type 'alist)))
+            (should (equal (alist-get 'input (alist-get 'minibuffer frame))
+                           "foo bar?")))
+          (should (equal (read (llm-test--eval-in-emacs info "kill-ring"))
+                         '("original"))))
+      (llm-test--stop-emacs info))))
+
+(ert-deftest llm-test-frame-highlights-distinguish-display-changes ()
+  "A face marks visible text without claiming that replacement text is raw."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (progn
+          (llm-test--eval-in-emacs
+           info "(progn (switch-to-buffer \"highlight\")
+                   (insert \"alpha red omega\")
+                   (setq llm-test-test-overlay (make-overlay 7 10))
+                   (overlay-put llm-test-test-overlay 'face 'query-replace))")
+          (let* ((state (read (llm-test--eval-in-emacs
+                              info llm-test--frame-state-elisp)))
+                 (frame (json-parse-string state :object-type 'alist
+                                          :false-object nil))
+                 (window (aref (alist-get 'windows frame) 0))
+                 (highlight (aref (alist-get 'highlights window) 0)))
+            (should-not (alist-get 'display-transformed window))
+            (should (equal (alist-get 'text highlight) "red")))
+          (llm-test--eval-in-emacs
+           info "(overlay-put llm-test-test-overlay 'display \"blue\")")
+          (let* ((state (read (llm-test--eval-in-emacs
+                              info llm-test--frame-state-elisp)))
+                 (frame (json-parse-string state :object-type 'alist))
+                 (window (aref (alist-get 'windows frame) 0)))
+            (should (alist-get 'display-transformed window))))
+      (llm-test--stop-emacs info))))
+
 (ert-deftest llm-test-frame-observes-single-key-prompt ()
   "A pending echo-area key question is visible without a minibuffer."
   (let ((info (llm-test--start-emacs)))
