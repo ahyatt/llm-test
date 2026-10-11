@@ -88,10 +88,12 @@ function concatenates them into a single string."
            (stages (plist-get properties :stages))
            (actions (plist-get
                      (plist-get (plist-get stages :items) :properties) :actions))
-           (items (plist-get actions :items))
-           (kind (plist-get (plist-get items :properties) :kind)))
-      (should (equal (append (plist-get kind :enum) nil)
-                     '("key" "buffer-input" "minibuffer-input" "command")))
+           (variants (plist-get (plist-get actions :items) :anyOf))
+           (kinds (cl-loop for variant across variants
+                           append (append (plist-get
+                                           (plist-get (plist-get variant :properties)
+                                                      :kind) :enum) nil))))
+      (should (equal kinds '("command" "key" "buffer-input" "minibuffer-input")))
       (should (stringp (json-serialize schema))))))
 
 (ert-deftest llm-test-stage-plan-preserves-repeated-actions ()

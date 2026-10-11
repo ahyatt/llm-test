@@ -32,7 +32,8 @@ and demotion; checkbox statistics; and a deliberately false TODO assertion.
 |---|---|---|---|---|---|
 | 0: current catalog agent | `534b814` | 3/6 | 3/6 | 16.6 | 99 total |
 | 1: user-action-only chat (three Org positives) | `c4f8483` | 0/3 | 2/3 | 150 (timeout cap) | incomplete |
-| 2: ordered milestones, one verification decision | pending | pending | pending | pending | pending |
+| 2: ordered milestones, one verification decision | `9b5e8a5` | 2/6 | 5/6 | 34.1 | incomplete (timeouts) |
+| 3: distinct operations/checks | `6d96b60` | 2/6 | 5/6 | 24.0 | incomplete (timeout) |
 
 ## Experiment 0: current catalog agent
 
@@ -99,6 +100,25 @@ strings) prevent the planner from substituting a check for a user operation.
 The runtime still presents Verify/Fail/unavailable choices for checks. An
 example demonstrates the complete command/input/RET protocol without adding
 any scenario-specific behavior. Predict fewer invalid plans and fallbacks.
+
+Result: still 2/6 correct. The planner now included confirmation keys, but
+changed the visual test's no-newline requirement into exactly one newline;
+fallback falsely passed it. The checkbox plan contained only buffer setup and
+the runner falsely passed that incomplete task. Ido's planned repeated
+switch-to-buffer occurrences were mistaken for repetition by the decision
+model, which had not been shown the remaining sequence. Subtree fallback timed
+out. TODO and the negative assertion completed through chat.
+Traces: `quality/runs/distinct-checks/`.
+
+## Experiment 4: native command reference and plan fidelity audit
+
+Hypothesis: a native command enum and mode documentation remove invented command
+names and improve operation effects. A pre-execution TypeSafe audit rejects
+plans that weaken the original assertions or omit required steps; one bounded
+Gemma revision remains part of initial planning. This should reduce false passes
+and runtime chat fallback. The decision model also sees numbered, completed,
+next, and pending operation occurrences so legitimate repeated commands are
+unambiguous. Planner calls and fallback chat calls are counted separately.
 
 ## Lessons
 

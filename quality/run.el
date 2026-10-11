@@ -16,11 +16,16 @@
                 :context-length 128000)
 
 (defvar llm-test-quality-chat-calls 0)
+(defvar llm-test-quality-planner-calls 0)
+(defvar llm-test-quality-fallback-calls 0)
 (defvar llm-test-quality-decision-calls 0)
 
 (defun llm-test-quality-count-chat (fn &rest args)
   "Count calls to chat FN with ARGS."
   (cl-incf llm-test-quality-chat-calls)
+  (if (llm-chat-prompt-tools (nth 1 args))
+      (cl-incf llm-test-quality-fallback-calls)
+    (cl-incf llm-test-quality-planner-calls))
   (apply fn args))
 
 (defun llm-test-quality-count-decision (fn &rest args)
@@ -114,8 +119,10 @@
             (setq record
                   (list :group (llm-test-group-name group) :index index
                         :seconds elapsed :chat_calls llm-test-quality-chat-calls
+                        :planner_calls llm-test-quality-planner-calls
+                        :fallback_chat_calls llm-test-quality-fallback-calls
                         :decision_calls llm-test-quality-decision-calls
-                        :fallback (> llm-test-quality-chat-calls 1)
+                        :fallback (> llm-test-quality-fallback-calls 0)
                         :passed passed :oracle oracle
                         :correct (and oracle (eq passed (not expected-failure)))
                         :reason (llm-test-result-reason result))))

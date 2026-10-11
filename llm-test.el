@@ -1271,30 +1271,111 @@ When PLAN is non-nil, use its proposed input instead of sample input."
         :actions
         (:type "array"
          :items
-         (:type "object"
-          :properties
-          (:kind (:type "string"
-                  :enum ["key" "buffer-input" "minibuffer-input" "command"])
-           :value (:type "string")
-           :description (:type "string")
-           :optional (:type "boolean"))
-          :required ["kind" "value" "description" "optional"]
-          :additionalProperties :false))
+         (:anyOf
+          [(:type "object"
+            :properties
+            (:kind (:type "string" :enum ["command"])
+             :value (:type "string")
+             :description (:type "string")
+             :optional (:type "boolean"))
+            :required ["kind" "value" "description" "optional"]
+            :additionalProperties :false)
+           (:type "object"
+            :properties
+            (:kind (:type "string"
+                    :enum ["key" "buffer-input" "minibuffer-input"])
+             :value (:type "string")
+             :description (:type "string")
+             :optional (:type "boolean"))
+            :required ["kind" "value" "description" "optional"]
+            :additionalProperties :false)]))
         :checks (:type "array" :minItems 1 :items (:type "string")))
        :required ["goal" "actions" "checks"]
        :additionalProperties :false)))
     :required ["instructions" "stages"]
     :additionalProperties :false)
-  "JSON schema separating ordered operations from milestone assertions.")
+  "Schema with native command enums and separate milestone assertions.")
 
-(defun llm-test--plan-decision-actions (provider setup test)
+(defun llm-test--planning-reference (emacs-info setup test)
+  "Read native commands and mode help in EMACS-INFO for SETUP and TEST.
+Load mode definitions without enabling the modes or changing test buffers."
+  (when emacs-info
+    (let ((modes (llm-test--decision-named-commands (concat setup "\n" test))))
+      (read
+       (llm-test--eval-in-emacs
+        emacs-info
+        (format
+         "(let ((modes '%S) commands docs)
+            (dolist (mode modes)
+              (when (autoloadp (symbol-function mode))
+                (autoload-do-load (symbol-function mode) mode))
+              (when (commandp mode)
+                (push (symbol-name mode) commands)
+                (push (format \"%%s: %%s\" mode
+                              (truncate-string-to-width
+                               (or (documentation mode) \"\") 1200)) docs)))
+            (dolist (map (cons (current-global-map)
+                              (delq nil (mapcar
+                                         (lambda (mode)
+                                           (let ((symbol (intern
+                                                          (concat (symbol-name mode) \"-map\"))))
+                                             (when (boundp symbol)
+                                               (symbol-value symbol)))) modes))))
+              (when (keymapp map)
+                (dolist (entry (accessible-keymaps map))
+                  (map-keymap
+                   (lambda (_event binding)
+                     (when (and (symbolp binding) (commandp binding))
+                       (push (symbol-name binding) commands)
+                       (unless (eq map (current-global-map))
+                         (push (format \"%%s: %%s\" binding
+                                       (car (split-string
+                                             (or (documentation binding) \"\") \"\\n\"))) docs))))
+                   (cdr entry)))))
+            (list :commands (delete-dups commands)
+                  :docs (mapconcat #'identity (delete-dups docs) \"\\n\")))"
+         modes))))))
+
+(defun llm-test--audit-action-plan (provider setup test plan)
+  "Ask decision PROVIDER whether PLAN faithfully implements SETUP and TEST."
+  (let* ((choices
+          '((faithful . "The procedure includes the required setup, actions and every original assertion, preserving exact input constraints and intermediate checks")
+            (changed . "The plan changes or weakens an assertion, contradicts an input constraint, or performs a different task")
+            (incomplete . "A required setup, user operation, prompt confirmation, or expected result is missing")
+            (invalid . "An operation is invalid, has the wrong effect, or invents an unsupported prompt or navigation sequence")))
+         (context (format "Original setup:\n%s\nOriginal test:\n%s\nProposed procedure:\n%S\nAudit the original specification, not the plan's self-description. If the specification requests an assertion that should fail, the plan must perform the actions and preserve that assertion rather than replace it with a true one."
+                          setup test plan))
+         (answer (alist-get
+                  'audit
+                  (llm-decide
+                   provider
+                   (list (make-llm-question-choice
+                          :name 'audit :choices choices
+                          :instructions "Check procedure fidelity before execution. Choose the concrete defect if any, otherwise faithful."))
+                   context)))
+         (choice (and (llm-decision-choice-p answer)
+                      (llm-decision-choice-choice answer)))
+         (confidence (and (llm-decision-choice-p answer)
+                          (llm-decision-choice-confidence answer))))
+    (llm-test--log "[Plan audit context]\n%s" context)
+    (llm-test--log "[Plan audit] %s (%s)" choice confidence)
+    (if (and (eq choice 'faithful) confidence
+             (>= confidence llm-test-decision-min-confidence))
+        nil
+      (or (cdr (assq choice choices)) "Plan fidelity could not be established"))))
+
+(defun llm-test--plan-decision-actions
+    (provider setup test &optional emacs-info)
   "Ask PROVIDER once for actions covering SETUP and TEST."
   (unless (memq 'json-response (llm-capabilities provider))
     (error "Planner provider does not advertise JSON schema support"))
   (let* ((llm-warn-on-nonfree nil)
+         (reference (llm-test--planning-reference emacs-info setup test))
+         (schema (copy-tree llm-test--action-plan-response-schema t))
          (prompt
           (llm-make-chat-prompt
-           (format "Setup:\n%s\n\nTest:\n%s" setup test)
+           (format "Setup:\n%s\n\nTest:\n%s\n\nNative mode commands and documentation:\n%s"
+                   setup test (plist-get reference :docs))
            :context
            (concat
             "Plan this Emacs test as ordered milestones. Return JSON with "
@@ -1331,10 +1412,31 @@ When PLAN is non-nil, use its proposed input instead of sample input."
             "Lines ending with newline characters are hard breaks; visual wraps "
             "have no newline. A requested false assertion must remain false: "
             "perform the requested operations and then check that assertion. "
-            "Never alter the task or text to make a check pass.")
-           :response-format llm-test--action-plan-response-schema
+            "Never alter the task or text to make a check pass. Use the native "
+            "command reference to choose real commands and their actual "
+            "effects. M-x is a key sequence, not a command name. Use the exact "
+            "key sequence requested by the test: a rebound key can invoke a "
+            "different command than its usual global binding. Keep assertions "
+            "faithful to the original test even when that makes them fail.")
+           :response-format schema
            :max-tokens 4000))
          (response nil) (failure nil) (finished nil)
+         (_schema-commands
+          (when-let* ((commands (plist-get reference :commands)))
+            (let* ((properties (plist-get schema :properties))
+                   (stages (plist-get properties :stages))
+                   (stage (plist-get stages :items))
+                   (actions (plist-get (plist-get stage :properties) :actions))
+                   (variants (plist-get (plist-get actions :items) :anyOf))
+                   (command (aref variants 0)))
+              (setf (plist-get (plist-get (plist-get command :properties) :value)
+                               :enum)
+                    (vconcat
+                     (seq-remove
+                      (lambda (name)
+                        (string-match-p
+                         "\\`\\(?:\\(?:pp-\\)?eval-\\|ielm\\'\\|load-file\\'\\)"
+                         name)) commands))))))
          (request
           (llm-chat-async
            provider prompt
@@ -1589,7 +1691,7 @@ Return a test result on a confident verdict, or nil to use chat."
                                  collect (cons (intern (format "a%d" i))
                                                (format "%s/%s: %s" (car a)
                                                        (cadr a) (nth 2 a)))))
-               (context (format "YAML setup:\n%s\nTest:\n%s\nPlan:\n%s\nCurrent frame:\n%s\nFull action and judgment history:\n%s"
+               (context (format "YAML setup:\n%s\nTest:\n%s\nPlan:\n%s\nOrdered operations in this milestone:\n%s\nCurrent frame:\n%s\nFull action and judgment history:\n%s"
                                 setup test (plist-get plan :instructions) state
                                 (mapconcat #'identity (reverse history) "\n")))
                (answer (alist-get
@@ -1760,7 +1862,8 @@ absence of evidence is not an observed contradiction."
                   (append
                    (when applicable
                      (list (cons 'execute
-                                 (format "Execute/%s/%s: %s"
+                                 (format "Execute operation %d/%d: %s/%s: %s"
+                                         (1+ action-index) (length operations)
                                          (car next) (cadr next) (nth 2 next)))))
                    (when (nth 3 next)
                      '((skip . "Skip this optional action because its condition is absent or its intended effect is already satisfied")))
@@ -1776,11 +1879,17 @@ absence of evidence is not an observed contradiction."
                                                     (cadr check))))
                  '((unobserved . "Handoff: required evidence is not visible; neither Verify nor Fail is justified")))))
              (context
-              (format "%s\nSetup:\n%s\nTest:\n%s\nPlan instructions:\n%s\nMilestone %d/%d: %s\nCompleted operations in this milestone: %d/%d\nCurrent frame:\n%s\nFull action and judgment history:\n%s"
+              (format "%s\nSetup:\n%s\nTest:\n%s\nPlan instructions:\n%s\nMilestone %d/%d: %s\nCompleted operations in this milestone: %d/%d\nOrdered operations in this milestone:\n%s\nCurrent frame:\n%s\nFull action and judgment history:\n%s"
                       llm-test--decision-observation-guide setup test
                       (plist-get plan :instructions) (1+ stage-index)
                       (length stages) (plist-get stage :goal) action-index
-                      (length operations) state
+                      (length operations)
+                      (cl-loop for op in operations for i from 0
+                               concat (format "%d [%s] %S\n" (1+ i)
+                                              (cond ((< i action-index) "done")
+                                                    ((= i action-index) "next")
+                                                    (t "pending")) op))
+                      state
                       (mapconcat #'identity (reverse history) "\n")))
              (answer
               (alist-get
@@ -1791,7 +1900,7 @@ absence of evidence is not an observed contradiction."
                        :name 'action :choices choices
                        :instructions
                        (if next
-                           "Choose the next planned user action when applicable. Skip only an explicitly optional action whose condition is absent. Handoff if the planned action is inappropriate. Completed operations must not be repeated."
+                           "Choose the next planned user action when applicable. Skip only an explicitly optional action whose condition is absent. Handoff if the planned action is inappropriate. This is a distinct operation occurrence: execute it even if the same command was used in an earlier occurrence. Use the remaining sequence to understand its purpose."
                          "Choose Verify for an assertion supported by the current frame and action history, Fail for an observed contradiction, or Handoff for unavailable evidence. Judge only this milestone, not a future or past state.")))
                 context)))
              (choice (and (llm-decision-choice-p answer)
@@ -1956,20 +2065,35 @@ so that Emacs remains responsive."
     (llm-test--log "Test: %s" (llm-test-spec-description test-spec))
     (llm-test--log "======================================")
     (when-let* ((decision-provider (llm-test--decision-provider)))
-      (let ((plan (when llm-test-plan-decision-actions
-                    (condition-case err
+      (condition-case err
+          (progn
+            (when llm-test-plan-decision-actions
+              (let ((attempt 0) problem)
+                (while (and (< attempt 2)
+                            (or (= attempt 0) problem))
+                  (cl-incf attempt)
+                  (setq decision-plan
                         (llm-test--plan-decision-actions
                          (llm-test--planner-provider provider) group-setup
-                         (llm-test-spec-description test-spec))
-                      (error
-                       (llm-test--log "[Action plan error] %s"
-                                      (error-message-string err))
-                       nil)))))
-        (setq decision-plan plan
-              final-result
-              (llm-test--run-decision-test
-               decision-provider emacs-info group-setup
-               (llm-test-spec-description test-spec) plan)))
+                         (if problem
+                             (format "%s\n\nCorrect the previous plan defect: %s\nPrevious draft: %S"
+                                     (llm-test-spec-description test-spec)
+                                     problem decision-plan)
+                           (llm-test-spec-description test-spec))
+                         emacs-info))
+                  (setq problem
+                        (llm-test--audit-action-plan
+                         decision-provider group-setup
+                         (llm-test-spec-description test-spec) decision-plan)))
+                (when problem (error "Plan audit failed: %s" problem))))
+            (setq final-result
+                  (llm-test--run-decision-test
+                   decision-provider emacs-info group-setup
+                   (llm-test-spec-description test-spec) decision-plan)))
+        (error
+         (llm-test--log "[Action plan error] %s" (error-message-string err))
+         (setq final-result (make-llm-test-result
+                             :passed-p nil :reason (error-message-string err)))))
       (unless final-result
         (let ((state (read (llm-test--eval-in-emacs
                             emacs-info llm-test--frame-state-elisp))))
