@@ -310,3 +310,14 @@ the current milestone and frame, preserving the entire history while making
 current evidence the last information seen. A repeated goto-line at a new
 milestone was appropriate but low-confidence; current-state recency should
 reduce confusion with an earlier occurrence without lowering thresholds.
+
+## Experiment 17: native behavior audit and unambiguous conditional skips
+
+Hypothesis: audit proposed input formats and command effects against the native
+help before execution, in addition to requirement coverage and fidelity. The
+planner repeatedly proposed space-separated tags despite colon-delimited native
+examples. A behavior audit can request an initial correction without runtime
+chat. When an explicitly conditional response's typed input context is absent,
+offer only Skip: there is no unavailable-evidence question to decide, and the
+subsequent assertion still checks the effect. Preserve all such skips in the
+history. This follows the declared condition without lowering confidence.

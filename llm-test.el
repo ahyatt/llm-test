@@ -1460,8 +1460,11 @@ Load mode definitions without enabling modes or changing test buffers."
   "Use PROVIDER to find defects in PLAN against SETUP and TEST.
 An ambiguous audit still requires checks during execution."
   (let* ((print-escape-newlines t)
-         (context (format "Original setup:\n%s\nOriginal test:\n%s\nProposed procedure (input newlines are escaped):\n%S\nA requested false assertion must remain false: preserve the original assertion, execute the actions, and let the check fail."
-                          setup test plan))
+         (procedure (list :instructions (plist-get plan :instructions)
+                          :stages (plist-get plan :stages)
+                          :actions (plist-get plan :actions)))
+         (context (format "Original setup:\n%s\nOriginal test:\n%s\nProposed procedure (input newlines are escaped):\n%S\nNative command help:\n%s\nA requested false assertion must remain false: preserve the original assertion, execute the actions, and let the check fail."
+                          setup test procedure (plist-get plan :native-help)))
          (answers
           (llm-decide
            provider
@@ -1475,7 +1478,12 @@ An ambiguous audit still requires checks during execution."
              :name 'coverage
              :instructions "Does the plan include all explicitly requested setup, actions, prompt confirmations, and expected results?"
              :true-description "Every required part is included; equivalent user actions are allowed."
-             :false-description "A specific required part is missing."))
+             :false-description "A specific required part is missing.")
+            (make-llm-question-bool
+             :name 'behavior
+             :instructions "Do the planned commands, prompt replies, and input formats agree with the native command help? Inspect delimiters, ordinary versus prefix-argument behavior, and conditional prompts."
+             :true-description "The procedure uses documented command effects and valid input formats"
+             :false-description "A concrete operation or input format contradicts native help"))
            context))
          problems)
     (llm-test--log "[Plan audit context]\n%s" context)
@@ -1484,9 +1492,12 @@ An ambiguous audit still requires checks during execution."
                               (llm-decision-bool-confidence (cdr answer)))))
         (llm-test--log "[Plan audit] %s: %s" (car answer) probability)
         (when (and probability (<= probability 0.2))
-          (push (if (eq (car answer) 'constraints)
-                    "Preserve every original assertion and input constraint exactly; remove input or checks that contradict them"
-                  "Include every required setup, operation, prompt confirmation and expected result")
+          (push (pcase (car answer)
+                  ('constraints
+                   "Preserve every original assertion and input constraint exactly; remove contradictory input or checks")
+                  ('coverage
+                   "Include every required setup, operation, prompt confirmation and expected result")
+                  (_ "Correct the command behavior and input format using native help. Check delimiter syntax and whether a command really prompts; do not assume space-separated replies are valid"))
                 problems))))
     (when problems (mapconcat #'identity problems "; "))))
 
@@ -1626,6 +1637,8 @@ EMACS-INFO supplies native command help and validation inventories."
                       (cadr action)))))))
       (llm-test--log "[Plan instructions] %s" (plist-get plan :instructions))
       (llm-test--log "[Action plan] %S" plan)
+      (when reference
+        (setf (plist-get plan :native-help) (plist-get reference :docs)))
       plan)))
 
 (defun llm-test--decision-act (emacs-info action)
@@ -2079,7 +2092,8 @@ the lines array then provides complete evidence about hard newlines and wrapping
                                          (car next) (cadr next) (nth 2 next)))))
                    (when (nth 3 next)
                      '((skip . "Skip this optional response because its prompt is absent, or this positioning action because point is already at its exact named destination")))
-                   '((unobserved . "Handoff: the next planned action cannot progress this observed state")))
+                   (unless (and (nth 3 next) (not applicable))
+                     '((unobserved . "Handoff: the next planned action cannot progress this observed state"))))
                 (append
                  (cl-loop for check in checks for i from 0
                           unless (memq i verified)
@@ -2295,7 +2309,11 @@ so that Emacs remains responsive."
                                (if problem
                                    (format "%s\n\nCorrect the previous plan defect: %s\nPrevious draft: %S"
                                            (llm-test-spec-description test-spec)
-                                           problem decision-plan)
+                                           problem
+                                           (list :instructions
+                                                 (plist-get decision-plan :instructions)
+                                                 :stages
+                                                 (plist-get decision-plan :stages)))
                                  (llm-test-spec-description test-spec))
                                emacs-info))
                         (setq problem
