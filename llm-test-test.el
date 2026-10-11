@@ -309,6 +309,72 @@ function concatenates them into a single string."
                (llm-test--run-test 'explicit nil ""
                                    (make-llm-test-spec :description "Test")))))))
 
+(ert-deftest llm-test-free-verdict-requires-executed-prerequisites ()
+  "A true-looking goal cannot skip its required setup operation."
+  (let ((executed nil))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
+               (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-frame) (lambda (_) "{}"))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ action) (setq executed (cadr action)) "done"))
+              ((symbol-function 'llm-decide)
+               (lambda (&rest _)
+                 (list (cons 'requirements
+                             (make-llm-decision-bool
+                              :confidence (if executed 0.78 0.1)))
+                       (cons 'verdict
+                             (make-llm-decision-choice :choice 'verify :confidence 0.95))
+                       (cons 'action
+                             (make-llm-decision-choice :choice 'a0 :confidence 0.95))))))
+      (should (llm-test-result-passed-p
+               (llm-test--run-free-decision-test
+                nil nil "" ""
+                '(:instructions "Run mode even if text is already visible"
+                  :stages ((:goal "Configured"
+                            :actions ((command text-mode "Required setup" nil "buffer")
+                                      (verify "Text visible" "Check" nil))))))))
+      (should (eq executed 'text-mode)))))
+
+(ert-deftest llm-test-controller-results-ignore-ambient-print-limits ()
+  "UI print settings must not truncate data crossing the controller boundary."
+  (let ((file (make-temp-file "llm-test-print-result-"))
+        (print-level 1) (print-length 1))
+    (unwind-protect
+        (progn
+          (eval (read (llm-test--wrap-eval-with-tempfile
+                       "'((one two three) (four five six))" file)) t)
+          (should (equal (read (llm-test--read-eval-tempfile file))
+                         '((one two three) (four five six)))))
+      (delete-file file))))
+
+(ert-deftest llm-test-native-catalog-uses-selected-ui-buffer ()
+  "Bindings come from the selected Org buffer and then the active minibuffer."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (progn
+          (llm-test--eval-in-emacs
+           info "(progn (switch-to-buffer \"native-catalog\") (org-mode))")
+          (let ((bindings (llm-test--decision-key-actions info)))
+            (should (equal (cdr (assoc "RET" bindings)) "org-return"))
+            (should (seq-some (lambda (b) (equal (cdr b) "org-todo")) bindings))
+            (should (assoc "C-x C-b" bindings))
+            (should (assoc "C-h m" bindings)))
+          (llm-test--eval-in-emacs
+           info "(run-at-time 0 nil (lambda () (read-string \"Value: \")))")
+          (sit-for 0.1)
+          (let ((bindings (llm-test--decision-key-actions info)))
+            (should (equal (cdr (assoc "RET" bindings)) "exit-minibuffer"))
+            (should-not (seq-some (lambda (b) (equal (cdr b) "org-todo")) bindings))))
+      (llm-test--stop-emacs info))))
+
+(ert-deftest llm-test-key-notation-canonicalizes-equivalent-events ()
+  "Ordinary key names and C-m share RET; unrelated prefixes retain their meaning."
+  (dolist (key '("Enter" "Return" "C-m" "RET"))
+    (should (equal (llm-test--canonical-key key) "RET")))
+  (should (equal (llm-test--canonical-key "M-0") "M-0")))
+
 (ert-deftest llm-test-stage-retains-dismissed-prompt-evidence ()
   "Verification retains observed input after confirming closes the prompt."
   (let ((closed nil) (calls 0))

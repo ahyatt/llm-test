@@ -779,3 +779,19 @@ Suppress native key aliases of already suggested commands to avoid dividing
 probability across identical operations; explicit requested keys remain available.
 This should permit repeated prompt-opening commands and improve route tracking
 without restricting independent actions or catalog expansion.
+
+F11 result: 4/6 correct, five catalog requests, median 11.7 seconds. Ido and Org
+TODO improved with accurate command labels. Subtree recovery and Buffer Menu
+still failed. Investigation found native catalog enumeration and expansion key
+validation were running in the evaluator's current buffer, not the selected UI
+buffer: the advertised "current UI" alternatives were often only global bindings.
+
+## F12: correct native binding context and untruncated serialization
+
+Hypothesis: enumerate and validate key bindings in the actual selected buffer,
+including the active minibuffer. This exposes the advertised Org, Buffer Menu,
+and prompt recovery actions. Ensure all intended core buffer/help bindings are
+actually present (earlier edits missed escaped source text). Bind print-length
+and print-level to nil when serializing controller results: ambient UI print
+limits produced an ellipsis symbol and a listp error during one token recovery.
+These are controller correctness fixes, not task-specific model instructions.

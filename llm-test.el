@@ -603,6 +603,8 @@ fails."
                 (with-temp-file %S
                   (let ((coding-system-for-write 'utf-8)
                         (standard-output (current-buffer))
+                        (print-length nil)
+                        (print-level nil)
                         (print-escape-newlines nil)
                         (print-escape-nonascii nil))
                     (pp llm-test--result)))
@@ -1208,7 +1210,8 @@ suggest-improvement to record it.  This is independent of pass/fail."
   (read
    (llm-test--eval-in-emacs
     emacs-info
-    "(let ((actions nil)
+    "(with-current-buffer (window-buffer (selected-window))
+       (let ((actions nil)
            (seen (make-hash-table :test 'equal))
            (seen-commands (make-hash-table :test 'eq))
            (maps (current-active-maps t)))
@@ -1234,9 +1237,9 @@ suggest-improvement to record it.  This is independent of pass/fail."
                       (puthash binding t seen-commands)
                       (push (cons key (symbol-name binding)) actions)))))
               (cdr entry)))))
-       (dolist (key '(\"C-x b\" \"C-x C-f\" \"C-x k\" \"C-x o\"
+       (dolist (key '(\"C-x b\" \"C-x C-b\" \"C-x C-f\" \"C-x k\" \"C-x o\"
                       \"C-x 0\" \"C-x 1\" \"C-x 2\" \"C-x 3\"
-                      \"M-x\" \"C-g\" \"C-x u\" \"C-/\"
+                      \"M-x\" \"C-h m\" \"C-h f\" \"C-h k\" \"C-h b\" \"C-g\" \"C-x u\" \"C-/\"
                       \"RET\" \"TAB\" \"DEL\" \"C-a\" \"C-e\"
                       \"C-n\" \"C-p\" \"C-f\" \"C-b\"
                       \"C-s\" \"C-r\" \"C-k\" \"C-w\" \"C-y\"
@@ -1247,7 +1250,7 @@ suggest-improvement to record it.  This is independent of pass/fail."
                       (not (gethash command seen-commands)))
              (puthash command t seen-commands)
              (push (cons key (symbol-name command)) actions))))
-       (nreverse actions))")))
+       (nreverse actions)))")))
 
 (defun llm-test--decision-literals (instructions)
   "Return distinct quoted literal strings from INSTRUCTIONS."
@@ -2548,8 +2551,9 @@ Only returns proposals: chat never executes operations or changes assertions."
                             (read (llm-test--eval-in-emacs
                                    emacs-info
                                    (format
-                                    "(let ((binding (key-binding (kbd %S))))
-                                       (and (commandp binding) binding))"
+                                    "(with-current-buffer (window-buffer (selected-window))
+                                       (let ((binding (key-binding (kbd %S))))
+                                         (and (commandp binding) binding)))"
                                     (cadr action))))))
                        (unless (and (symbolp binding) binding
                                     (llm-test--user-command-p
