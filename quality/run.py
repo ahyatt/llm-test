@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Run real-provider scenarios and retain measurements and conversations."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+CASES = [("visual-line-tests.yaml", 1), ("ido-tests.yaml", 1)] + [
+    ("org-task-tests.yaml", index) for index in range(1, 5)
+]
+
+parser = argparse.ArgumentParser(__doc__)
+parser.add_argument("label")
+parser.add_argument("--repeats", type=int, default=1)
+parser.add_argument("--case", type=int, action="append", help="Case number, 1..6")
+parser.add_argument("--credentials", required=True, type=Path)
+parser.add_argument("--llm-directory", required=True, type=Path)
+parser.add_argument("--output", type=Path, default=ROOT / "quality" / "runs")
+args = parser.parse_args()
+out = args.output / args.label
+out.mkdir(parents=True, exist_ok=True)
+packages = (sorted((ROOT / ".eldev").glob("*/packages/*/"))
+            + sorted((args.llm_directory / ".eldev").glob("*/packages/*/")))
+command = ["emacs", "-Q", "--batch", "--eval", "(setq load-prefer-newer t)"]
+for directory in [ROOT, args.llm_directory.resolve()] + packages:
+    if directory.parent.name == "packages" and directory.name.startswith("llm-"):
+        continue
+    command += ["-L", str(directory)]
+command += ["-l", str(ROOT / "quality" / "run.el")]
+for repeat in range(1, args.repeats + 1):
+    for number, (filename, index) in enumerate(CASES, 1):
+        if args.case and number not in args.case:
+            continue
+        prefix = out / f"{repeat}-{number}"
+        env = os.environ.copy()
+        env.update(LLM_TEST_QUALITY_CREDENTIALS=str(args.credentials.resolve()),
+                   LLM_TEST_QUALITY_SCENARIO=str(ROOT / "testscripts" / filename),
+                   LLM_TEST_QUALITY_INDEX=str(index),
+                   LLM_TEST_QUALITY_LLM_LOG=str(prefix) + ".llm.log")
+        started = time.monotonic()
+        with open(str(prefix) + ".stdout.log", "w") as log:
+            try:
+                result = subprocess.run(command, cwd=ROOT, env=env, stdout=log,
+                                        stderr=subprocess.STDOUT, timeout=150)
+                exit_code = result.returncode
+            except subprocess.TimeoutExpired:
+                exit_code = 124
+        trace = Path(str(prefix) + ".stdout.log").read_text()
+        matches = re.findall(r"^QUALITY_RESULT (.*)$", trace, re.MULTILINE)
+        record = json.loads(matches[-1]) if matches else {
+            "correct": False, "error": "No measurement", "exit_code": exit_code,
+            "seconds": time.monotonic() - started,
+        }
+        record.update(repeat=repeat, case=number, scenario=filename)
+        logs = re.findall(r"^llm-test debug log: (.*)$", trace, re.MULTILINE)
+        if logs:
+            source = Path(logs[-1])
+            target = Path(str(prefix) + ".agent.log")
+            if source.exists():
+                source.replace(target)
+                record["agent_log"] = str(target.relative_to(ROOT))
+        with open(out / "results.jsonl", "a") as stream:
+            stream.write(json.dumps(record) + "\n")
+        print(json.dumps(record), flush=True)

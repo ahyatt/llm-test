@@ -1,0 +1,119 @@
+;;; run.el --- Real-provider quality measurements -*- lexical-binding: t -*-
+
+;; This runner supplements the scenario verdict with independent postconditions.
+;; Its oracles are never passed to either model.
+
+(require 'llm-test)
+(require 'llm-openai)
+(require 'llm-typesafe)
+(require 'json)
+
+;; This model supports structured output, but is absent from the generic
+;; Gemma entry in the current llm model table.  Use its public metadata API.
+(llm-models-add :name "Gemma 4 26B A4B" :symbol 'gemma-4-26b-a4b-it
+                :regex "gemma-4-26b-a4b-it"
+                :capabilities '(generation tool-use reasoning json-response)
+                :context-length 128000)
+
+(defvar llm-test-quality-chat-calls 0)
+(defvar llm-test-quality-decision-calls 0)
+
+(defun llm-test-quality-count-chat (fn &rest args)
+  "Count calls to chat FN with ARGS."
+  (cl-incf llm-test-quality-chat-calls)
+  (apply fn args))
+
+(defun llm-test-quality-count-decision (fn &rest args)
+  "Count calls to decision FN with ARGS."
+  (cl-incf llm-test-quality-decision-calls)
+  (apply fn args))
+
+(advice-add 'llm-chat-async :around #'llm-test-quality-count-chat)
+(advice-add 'llm-decide :around #'llm-test-quality-count-decision)
+
+(defun llm-test-quality-oracle (name index info)
+  "Independently check scenario NAME at INDEX in subprocess INFO."
+  (let ((code
+         (pcase (cons name index)
+           (`("visual-line-mode" . 1)
+            "(with-current-buffer \"test-wrap\"
+               (and visual-line-mode (> (buffer-size) 80)
+                    (not (string-match-p \"\\n\" (buffer-string)))
+                    (> (length (llm-test--window-lines (selected-window))) 1)))")
+           (`("ido switching" . 1)
+            "(and ido-mode (equal (buffer-name (window-buffer (selected-window)))
+                                  \"orchard-beta\")
+                  (not (active-minibuffer-window))
+                  (get-buffer \"orchard-alpha\") (get-buffer \"orchard-gamma\"))")
+           (`("org task editing" . 1)
+            "(with-current-buffer \"project-tasks\"
+               (and (eq major-mode 'org-mode)
+                    (equal (string-trim (buffer-string))
+                           \"* DONE Write report\\n* TODO Review report\")))")
+           (`("org task editing" . 2)
+            "(with-current-buffer \"project-tasks\"
+               (and (eq major-mode 'org-mode)
+                    (equal (string-trim (buffer-string))
+                           \"* Project\\n** TODO Second task\\n*** TODO First task\")))")
+           (`("org task editing" . 3)
+            "(with-current-buffer \"project-tasks\"
+               (and (eq major-mode 'org-mode)
+                    (equal (string-trim (buffer-string))
+                           \"* Packing [1/2]\\n- [X] Passport\\n- [ ] Tickets\")))")
+           (`("org task editing" . 4)
+            "(with-current-buffer \"project-tasks\"
+               (equal (string-trim (buffer-string)) \"* DONE Write report\"))")
+           (_ (error "No independent oracle for %s/%s" name index)))))
+    (equal "t" (llm-test--eval-in-emacs info code))))
+
+(let* ((credentials
+        (json-parse-string
+         (with-temp-buffer
+           (insert-file-contents (getenv "LLM_TEST_QUALITY_CREDENTIALS"))
+           (buffer-string)) :object-type 'plist))
+       (llm-test-provider
+        (make-llm-openrouter :key (plist-get credentials :openrouter)
+                             :chat-model "google/gemma-4-26b-a4b-it"))
+       (llm-test-planner-provider llm-test-provider)
+       (llm-test-decision-provider
+        (make-llm-typesafe :key (plist-get credentials :typesafe)))
+       (llm-test-plan-decision-actions t)
+       (llm-test-debug 'file)
+       (llm-test-max-iterations 12)
+       (llm-log t)
+       (llm-warn-on-nonfree nil)
+       (file (getenv "LLM_TEST_QUALITY_SCENARIO"))
+       (index (string-to-number (or (getenv "LLM_TEST_QUALITY_INDEX") "1")))
+       (group (llm-test--parse-yaml-file file))
+       (spec (nth (1- index) (llm-test-group-tests group)))
+       (info (llm-test--start-emacs))
+       (start (float-time))
+       (record nil))
+  (unwind-protect
+      (condition-case err
+          (let* ((result (llm-test--run-test
+                          llm-test-provider info (llm-test-group-setup group) spec))
+                 (elapsed (- (float-time) start))
+                 (oracle (llm-test-quality-oracle
+                          (llm-test-group-name group) index info))
+                 (passed (and (llm-test-result-passed-p result) t))
+                 (expected-failure (and (llm-test-spec-expected-failure spec) t)))
+            (setq record
+                  (list :group (llm-test-group-name group) :index index
+                        :seconds elapsed :chat_calls llm-test-quality-chat-calls
+                        :decision_calls llm-test-quality-decision-calls
+                        :fallback (> llm-test-quality-chat-calls 1)
+                        :passed passed :oracle oracle
+                        :correct (and oracle (eq passed (not expected-failure)))
+                        :reason (llm-test-result-reason result))))
+        (error
+         (setq record (list :group (llm-test-group-name group) :index index
+                            :seconds (- (float-time) start)
+                            :error (error-message-string err) :correct nil))))
+    (let ((log (get-buffer "*llm log*")))
+      (when log
+        (with-current-buffer log
+          (write-region (point-min) (point-max)
+                        (getenv "LLM_TEST_QUALITY_LLM_LOG") nil 'silent))))
+    (llm-test--stop-emacs info))
+  (princ (concat "QUALITY_RESULT " (json-encode record) "\n")))

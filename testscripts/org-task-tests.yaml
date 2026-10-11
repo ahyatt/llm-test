@@ -1,0 +1,36 @@
+group: org task editing
+setup: |
+  Create a new empty buffer named "project-tasks" and enable org-mode.
+tests:
+  - description: |
+      Type these headings, with a newline between them:
+        * TODO Write report
+        * TODO Review report
+      Go to the first heading and mark it DONE with the ordinary Org TODO
+      command. Verify that "Write report" is DONE, "Review report" is
+      still TODO, and there are exactly two top-level headings.
+  - description: |
+      Type the following outline, with a newline between lines:
+        * Project
+        ** TODO First task
+        ** TODO Second task
+      Move "Second task" before "First task" using Org's subtree movement
+      command. Then demote "First task" one level so it is a child of
+      "Second task". Verify the final order and heading levels:
+        * Project
+        ** TODO Second task
+        *** TODO First task
+  - description: |
+      Type the following list, with a newline between lines:
+        * Packing [0/2]
+        - [ ] Passport
+        - [ ] Tickets
+      Check the Passport item using Org's checkbox command.
+      Verify that Passport is checked, Tickets is unchecked, and the
+      heading's statistics cookie is [1/2].
+  - description: |
+      Type "* TODO Write report". Go to the heading and mark it DONE
+      using Org's TODO command. Check whether the heading still says TODO.
+      This assertion should fail because the requested transition makes
+      the heading DONE.
+    expected-failure: true
