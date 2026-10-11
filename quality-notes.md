@@ -351,3 +351,16 @@ incorrect inference that a complete visible viewport always proves raw buffer
 characters. Compute cursor evidence at each window's own point and clip current
 line text to the viewport. Target query-replace without chat and preserve other
 workflows.
+
+Experiment 19 result: query-replace completed correctly without chat fallback at
+11.1 seconds, including both minibuffer replies, the visible first-match check,
+and ! at the single-key prompt. Traces: `quality/runs/visible-highlights/`.
+
+## Experiment 20: Fido, undo, and repeated confirmation
+
+Hypothesis: the same implementation handles existing Fido completion/narrowing,
+TAB completion, and undo. Replace the Fido scenarios' runtime evaluation
+instructions with ordinary user operations; no agent-specific behavior is added.
+Run all eleven cases repeatedly with fresh initial planning and fresh Emacs.
+Snapshot the harness and YAML as well as the library, and record the source hash,
+model, thinking setting, and Emacs version for reproducibility.

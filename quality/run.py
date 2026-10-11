@@ -8,16 +8,19 @@ import re
 import subprocess
 import time
 import shutil
+import hashlib
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = [("visual-line-tests.yaml", 1), ("ido-tests.yaml", 1)] + [
     ("org-task-tests.yaml", index) for index in range(1, 5)
-] + [("org-task-tests.yaml", 5), ("interactive-editing-tests.yaml", 1)]
+] + [("org-task-tests.yaml", 5), ("interactive-editing-tests.yaml", 1),
+     ("fido-mode-tests.yaml", 1), ("fido-mode-tests.yaml", 2),
+     ("basic-editing-tests.yaml", 2)]
 
 parser = argparse.ArgumentParser(__doc__)
 parser.add_argument("label")
 parser.add_argument("--repeats", type=int, default=1)
-parser.add_argument("--case", type=int, action="append", help="Case number, 1..8")
+parser.add_argument("--case", type=int, action="append", help="Case number, 1..11")
 parser.add_argument("--reasoning", action="store_true")
 parser.add_argument("--model", default="google/gemma-4-26b-a4b-it")
 parser.add_argument("--credentials", required=True, type=Path)
@@ -29,6 +32,10 @@ out.mkdir(parents=True, exist_ok=True)
 snapshot = out / "source"
 snapshot.mkdir(exist_ok=True)
 shutil.copy2(ROOT / "llm-test.el", snapshot / "llm-test.el")
+shutil.copy2(ROOT / "quality" / "run.el", snapshot / "run.el")
+shutil.copytree(ROOT / "testscripts", snapshot / "testscripts", dirs_exist_ok=True)
+source_hash = hashlib.sha256((snapshot / "llm-test.el").read_bytes()).hexdigest()
+emacs_version = subprocess.check_output(["emacs", "--version"], text=True).splitlines()[0]
 revision = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"],
                                    cwd=ROOT, text=True).strip()
 packages = (sorted((ROOT / ".eldev").glob("*/packages/*/"))
@@ -38,7 +45,7 @@ for directory in [snapshot, args.llm_directory.resolve()] + packages:
     if directory.parent.name == "packages" and directory.name.startswith("llm-"):
         continue
     command += ["-L", str(directory)]
-command += ["-l", str(ROOT / "quality" / "run.el")]
+command += ["-l", str(snapshot / "run.el")]
 for repeat in range(1, args.repeats + 1):
     for number, (filename, index) in enumerate(CASES, 1):
         if args.case and number not in args.case:
@@ -47,7 +54,7 @@ for repeat in range(1, args.repeats + 1):
         env = os.environ.copy()
         env.update(LLM_TEST_QUALITY_CREDENTIALS=str(args.credentials.resolve()),
                    LLM_TEST_QUALITY_MODEL=args.model,
-                   LLM_TEST_QUALITY_SCENARIO=str(ROOT / "testscripts" / filename),
+                   LLM_TEST_QUALITY_SCENARIO=str(snapshot / "testscripts" / filename),
                    LLM_TEST_QUALITY_INDEX=str(index),
                    LLM_TEST_QUALITY_PROCESS=str(prefix) + ".process.json",
                    LLM_TEST_QUALITY_LLM_LOG=str(prefix) + ".llm.log")
@@ -76,7 +83,9 @@ for repeat in range(1, args.repeats + 1):
             "seconds": time.monotonic() - started,
         }
         record.update(repeat=repeat, case=number, scenario=filename,
-                      revision=revision)
+                      revision=revision, source_hash=source_hash,
+                      model=args.model, reasoning=args.reasoning,
+                      emacs_version=emacs_version)
         logs = re.findall(r"^llm-test debug log: (.*)$", trace, re.MULTILINE)
         if logs:
             source = Path(logs[-1])

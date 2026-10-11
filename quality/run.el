@@ -1,5 +1,20 @@
 ;;; run.el --- Real-provider quality measurements -*- lexical-binding: t -*-
 
+;; Copyright (C) 2026 Andrew Hyatt
+;; SPDX-License-Identifier: GPL-3.0-or-later
+;;
+;; This program is free software: you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+;; This program is distributed without any warranty.  See the GNU General
+;; Public License for details: <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+;; Real-provider scenarios with independent measurements and retained logs.
+
+;;; Code:
+
 ;; This runner supplements the scenario verdict with independent postconditions.
 ;; Its oracles are never passed to either model.
 
@@ -116,6 +131,18 @@
             "(with-current-buffer \"replace-practice\"
                (and (equal (buffer-string) \"blue green blue yellow blue\")
                     (not (active-minibuffer-window))))")
+           (`("fido-mode completion" . ,case)
+            (format
+             "(and fido-mode
+                   (equal (buffer-name (window-buffer (selected-window))) %S)
+                   (not (active-minibuffer-window))
+                   (get-buffer \"alpha-buf\") (get-buffer \"beta-buf\")
+                   (get-buffer \"gamma-buf\"))"
+             (if (= case 1) "alpha-buf" "gamma-buf")))
+           (`("basic editing" . 2)
+            "(with-current-buffer \"test-buffer\"
+               (and (eq major-mode 'text-mode) (zerop (buffer-size))
+                    (consp buffer-undo-list)))")
            (_ (error "No independent oracle for %s/%s" name index)))))
     (equal "t" (llm-test--eval-in-emacs info (format "(and %s t)" code)))))
 
@@ -187,3 +214,5 @@
                         (getenv "LLM_TEST_QUALITY_LLM_LOG") nil 'silent))))
     (llm-test--stop-emacs info))
   (princ (concat "QUALITY_RESULT " (json-encode record) "\n")))
+
+;;; run.el ends here
