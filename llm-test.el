@@ -91,6 +91,17 @@ operations and judges their results as the frame changes."
   :type 'boolean
   :group 'llm-test)
 
+(defcustom llm-test-free-decision-actions nil
+  "When non-nil, let decisions pursue milestones with alternative actions.
+Planned actions are suggestions.  Native UI bindings are added dynamically."
+  :type 'boolean
+  :group 'llm-test)
+
+(defcustom llm-test-decision-max-extensions 2
+  "Maximum requests to chat for missing decision actions during a test."
+  :type 'natnum
+  :group 'llm-test)
+
 (defcustom llm-test-planner-provider nil
   "Chat provider for the initial decision action plan.
 When nil, use the regular test chat provider.  Command-line tests may set
@@ -2307,11 +2318,296 @@ or transient matches."
     (setq llm-test--decision-history (reverse history))
     result))
 
+(defconst llm-test--action-extension-schema
+  '(:type "object"
+    :properties
+    (:actions
+     (:type "array" :minItems 1 :maxItems 16
+      :items
+      (:type "object"
+       :properties
+       (:kind (:type "string"
+               :enum ["command" "key" "buffer-input" "minibuffer-input"])
+        :value (:type "string")
+        :description (:type "string")
+        :context (:type "string"
+                  :enum ["buffer" "minibuffer" "key-prompt"]))
+       :required ["kind" "value" "description" "context"]
+       :additionalProperties :false)))
+    :required ["actions"] :additionalProperties :false)
+  "Schema for adding user operations without altering test assertions.")
+
+(defun llm-test--extend-decision-catalog (provider emacs-info context)
+  "Ask PROVIDER for missing user operations for CONTEXT in EMACS-INFO.
+Only returns proposals: chat never executes operations or changes assertions."
+  (unless (memq 'json-response (llm-capabilities provider))
+    (error "Catalog provider does not advertise JSON schema support"))
+  (let* ((llm-warn-on-nonfree nil)
+         (prompt
+          (llm-make-chat-prompt
+           context
+           :context
+           (concat
+            "Extend an Emacs decision agent's action catalog for its CURRENT "
+            "goal and observed UI. Return 1 to 16 useful alternative user "
+            "operations, including missing literal input. Operations are "
+            "independent choices, not an ordered script. Each has kind, value, "
+            "description and context. Kinds: command (interactive name without "
+            "arguments), key (one Emacs kbd binding), buffer-input and "
+            "minibuffer-input (literal text without an implicit RET). Context "
+            "is buffer, minibuffer, or key-prompt. A command that prompts needs "
+            "separate input and confirmation choices. Supply those as well. "
+            "Include useful navigation, recovery or help inspection when "
+            "needed. Describe the operation's purpose and when it is useful. "
+            "Keep original text constraints, assertions, and explicit ordering. "
+            "Never change an assertion or write Elisp, eval expressions, load "
+            "files, or use an evaluation command. Use real native commands. "
+            "The decision agent will choose and execute actions afterward.")
+           :response-format llm-test--action-extension-schema
+           :temperature 0 :max-tokens 2000))
+         response failure finished
+         (request
+          (llm-chat-async
+           provider prompt
+           (lambda (value) (setq response value finished t))
+           (lambda (type message)
+             (setq failure (format "%s: %s" type message) finished t)))))
+    (llm-test--log "[Catalog extension request]\n%s" context)
+    (let ((deadline (+ (float-time) 45)))
+      (while (and (not finished) (< (float-time) deadline)) (sit-for 0.1)))
+    (unless finished
+      (llm-cancel-request request)
+      (error "Catalog extension timed out"))
+    (when failure (error "Catalog extension failed: %s" failure))
+    (unless (stringp response) (error "Catalog extension returned no text"))
+    (llm-test--log "[Catalog extension response] %s" response)
+    (let* ((object (json-parse-string response :object-type 'alist
+                                    :array-type 'list))
+           (items (alist-get 'actions object))
+           (reference (llm-test--planning-reference emacs-info "" "")))
+      (unless (and (listp items) (< 0 (length items) 17))
+        (error "Catalog extension requires 1 to 16 actions"))
+      (dolist (item items)
+        (unless (and (member (alist-get 'kind item)
+                             '("command" "key" "buffer-input" "minibuffer-input"))
+                     (member (alist-get 'context item)
+                             '("buffer" "minibuffer" "key-prompt")))
+          (error "Invalid extension operation or context: %S" item)))
+      ;; Reuse the defensive parser, supplying an internal dummy check.
+      (let* ((parsed
+              (llm-test--parse-stage-plan
+               `(("instructions" . "Additional choices")
+                 ("stages" . ((("goal" . "Additional choices")
+                               ("actions" . ,items)
+                               ("checks" . ("Internal validation"))))))))
+             (actions (seq-filter
+                       (lambda (a) (not (eq (car a) 'verify)))
+                       (plist-get (car (plist-get parsed :stages)) :actions))))
+        (dolist (action actions)
+          (pcase (car action)
+            ('command
+             (unless (member (symbol-name (cadr action))
+                             (plist-get reference :commands))
+               (error "Unknown extension command: %s" (cadr action))))
+            ('key
+             (unless (or (equal (nth 4 action) "key-prompt")
+                         (member (cadr action) (plist-get reference :keys)))
+               ;; Check the active UI too: its bindings may be newly loaded.
+               (unless (assoc (cadr action)
+                              (llm-test--decision-key-actions emacs-info))
+                 (error "Unknown extension key: %s" (cadr action)))))))
+        actions))))
+
+(defun llm-test--free-action-applicable-p (action frame)
+  "Whether ACTION's declared input context agrees with FRAME."
+  (let ((active (alist-get 'active (alist-get 'minibuffer frame)))
+        (reader (alist-get 'input-request frame)))
+    (pcase (car action)
+      ('minibuffer-input active)
+      ((or 'command 'buffer-input) (not (or active reader)))
+      ('key (pcase (nth 4 action)
+              ("buffer" (not (or active reader)))
+              ("minibuffer" active)
+              ("key-prompt" reader)
+              (_ (not reader)))))))
+
+(defun llm-test--free-action-catalog (emacs-info stage pool frame)
+  "Combine STAGE suggestions, POOL inputs and native UI bindings for FRAME."
+  (let* ((reader (alist-get 'input-request frame))
+         (context (cond (reader "key-prompt")
+                        ((alist-get 'active (alist-get 'minibuffer frame))
+                         "minibuffer")
+                        (t "buffer")))
+         (actions (append (plist-get stage :actions) pool)))
+    (unless reader
+      (dolist (binding (llm-test--decision-key-actions emacs-info))
+        (when (llm-test--user-command-p (cdr binding))
+          (setq actions
+                (append actions
+                        (list (list 'key (car binding)
+                                    (format "Native %s (%s)"
+                                            (cdr binding) (car binding))
+                                    nil context)))))))
+    (let (seen result)
+      (dolist (action actions)
+        (when (and (llm-test--free-action-applicable-p action frame)
+                   (not (member (list (car action) (cadr action)
+                                      (nth 4 action)) seen)))
+          (push (list (car action) (cadr action) (nth 4 action)) seen)
+          (push action result)))
+      (nreverse result))))
+
+(defun llm-test--run-free-decision-test
+    (provider emacs-info setup test plan)
+  "Let PROVIDER pursue PLAN goals freely through EMACS-INFO.
+Requests missing choices from chat without exposing execution tools."
+  (let* ((stages (plist-get plan :stages))
+         (pool (cl-loop for stage in stages
+                        append (plist-get stage :actions)))
+         (stage-index 0) (check-index 0) (step 0) (extensions 0)
+         (checking nil) (history nil) (seen nil) (last-transient nil)
+         (last-state nil) (deferred-check nil) (result nil)
+         (print-escape-newlines t))
+    (llm-test--eval-in-emacs
+     emacs-info
+     (format "(setq llm-test--observed-keys '%S llm-test--observed-modes '%S)"
+             (delete-dups (cl-loop for a in pool when (eq (car a) 'key)
+                                  collect (cadr a)))
+             (delete-dups
+              (append (llm-test--decision-named-commands (concat setup "\n" test))
+                      (cl-loop for a in pool
+                               when (and (eq (car a) 'command)
+                                         (string-suffix-p "-mode"
+                                                          (symbol-name (cadr a))))
+                               collect (cadr a))))))
+    (while (and (not result) (< step llm-test-decision-max-actions))
+      (cl-incf step)
+      (let* ((state (llm-test--decision-frame emacs-info))
+             (frame (json-parse-string state :object-type 'alist
+                                       :false-object nil :null-object nil))
+             (stage (nth stage-index stages))
+             (checks (seq-filter (lambda (a) (eq (car a) 'verify))
+                                 (plist-get stage :actions)))
+             (check (nth check-index checks))
+             (transient (list (alist-get 'minibuffer frame)
+                              (alist-get 'input-request frame)))
+             (catalog (unless checking
+                        (llm-test--free-action-catalog
+                         emacs-info stage pool frame)))
+             (catalog
+              (seq-remove
+               (lambda (a) (>= (cl-count (list stage-index state
+                                               (seq-take a 2))
+                                        seen :test #'equal) 2)) catalog))
+             (choices
+              (if checking
+                  `((verify . ,(format "Verify/%s" (cadr check)))
+                    (fail . ,(format "Fail/Observed contradiction: %s"
+                                     (cadr check)))
+                    (continue . "Continue acting: required actions or evidence are still missing"))
+                (append
+                 (cl-loop for a in catalog for i from 0
+                          collect (cons (intern (format "a%d" i))
+                                        (format "%s/%s: %s"
+                                                (car a) (cadr a) (nth 2 a))))
+                 (unless (equal deferred-check state)
+                   `((check . ,(format "Inspect current assertion: %s. Choose only after its required operations are complete"
+                                       (cadr check)))))
+                 (when (< extensions llm-test-decision-max-extensions)
+                   '((extend . "Request missing actions or input from chat; existing choices cannot accomplish the current goal")))))))
+        (when (and (not (equal transient last-transient))
+                   (or (alist-get 'active (car transient)) (cadr transient)
+                       (alist-get 'active (car last-transient))
+                       (cadr last-transient)))
+          (push (format "Milestone %d: observed minibuffer %S; key prompt %S"
+                        (1+ stage-index) (car transient) (cadr transient)) history))
+        (setq last-transient transient last-state state)
+        (let* ((context
+                (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations (alternatives, not a fixed script):\n%S\nPast actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nCURRENT assertion: %s\nCURRENT frame:\n%s"
+                        llm-test--decision-observation-guide setup test
+                        (plist-get plan :instructions)
+                        (plist-get stage :actions)
+                        (mapconcat #'identity (reverse history) "\n")
+                        (1+ stage-index) (length stages) (plist-get stage :goal)
+                        (cadr check) state))
+               (answer
+                (alist-get
+                 'action
+                 (llm-decide
+                  provider
+                  (list (make-llm-question-choice
+                         :name 'action :choices choices
+                         :instructions
+                         (if checking
+                             "Judge this assertion using current and recorded observations. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction after the required actions, not an unmet goal while still working. Continue when more action or evidence is needed. Never change a false assertion to make it pass."
+                           "Choose any useful user operation toward the CURRENT goal. Suggestions are not a fixed sequence: navigate, recover, inspect help or use native UI actions as needed. Preserve the original test's explicit ordering and key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. A key may have different effects in different modes. Inspect the assertion once its required actions are complete and evidence is available. Request expansion only when necessary input or operations are missing.")))
+                  context)))
+               (choice (and (llm-decision-choice-p answer)
+                            (llm-decision-choice-choice answer)))
+               (confidence (and (llm-decision-choice-p answer)
+                                (llm-decision-choice-confidence answer))))
+          (llm-test--log "[Free decision context %d]\n%s" step context)
+          (llm-test--log "[Free decision choices] %S" choices)
+          (llm-test--log "[Free decision %d] %s (%s)" step choice confidence)
+          (when (or (not (assq choice choices)) (not confidence)
+                    (< confidence llm-test-decision-min-confidence))
+            (setq choice 'extend))
+          (pcase choice
+            ('extend
+             (if (>= extensions llm-test-decision-max-extensions)
+                 (setq result (make-llm-test-result
+                               :passed-p nil :reason "Catalog expansion budget exhausted"))
+               (cl-incf extensions)
+               (let ((extra (llm-test--extend-decision-catalog
+                             (llm-test--planner-provider) emacs-info context)))
+                 (setq pool (append extra pool) checking nil deferred-check nil)
+                 (push (format "Requested catalog expansion %d: %S"
+                               extensions extra) history))))
+            ('check (setq checking t))
+            ('continue (setq checking nil deferred-check state))
+            ('fail
+             (setq result (make-llm-test-result
+                           :passed-p nil
+                           :reason (format "Observed contradiction: %s\n%s"
+                                           (cadr check) state))))
+            ('verify
+             (push (format "Verify %S: confidence %s" (cadr check) confidence)
+                   history)
+             (cl-incf check-index)
+             (setq checking nil deferred-check nil)
+             (when (= check-index (length checks))
+               (cl-incf stage-index)
+               (setq check-index 0)
+               (when (= stage-index (length stages))
+                 (setq result (make-llm-test-result
+                               :passed-p t
+                               :reason (format "All goals verified freely\n%s"
+                                               (mapconcat #'identity
+                                                          (reverse history) "\n")))))))
+            (_
+             (let ((action (nth (string-to-number (substring (symbol-name choice) 1))
+                                catalog)))
+               (push (list stage-index state (seq-take action 2)) seen)
+               (condition-case err
+                   (let ((outcome (llm-test--decision-act emacs-info action)))
+                     (push (format "Action %S => %s" action outcome) history)
+                     (llm-test--log "[Free decision action] %S => %s" action outcome)
+                     (sit-for 0.1))
+                 (error (push (format "Execution error: %s"
+                                      (error-message-string err)) history)))))))))
+    (setq llm-test--decision-history (reverse history))
+    (or result (make-llm-test-result
+                :passed-p nil
+                :reason (format "Free decision action budget exhausted\n%s"
+                                last-state)))))
+
 (defun llm-test--run-decision-test (provider emacs-info setup test &optional plan)
   "Execute PLAN or a native catalog through PROVIDER in EMACS-INFO.
 SETUP and TEST supply the original specification."
   (if (plist-get plan :stages)
-      (llm-test--run-stage-decision-test provider emacs-info setup test plan)
+      (if llm-test-free-decision-actions
+          (llm-test--run-free-decision-test provider emacs-info setup test plan)
+        (llm-test--run-stage-decision-test provider emacs-info setup test plan))
     (llm-test--run-catalog-decision-test provider emacs-info setup test plan)))
 
 (defun llm-test--run-test-async (provider prompt iteration suggestions callback)

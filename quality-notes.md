@@ -583,3 +583,30 @@ package when needed. The sibling llm source was left untouched.
 Final verification: 66/66 focused ERT tests passed; byte compilation was clean;
 doc and regexp lint were clean, with the compatibility warning described above.
 The artifact scan found no credential values in saved conversations or metrics.
+
+
+# Free decision-agent experiments
+
+## Metrics and preserved baseline
+
+The ordered solution remains on `experiment/decision-quality` at `43ae4da`.
+Its frozen real-provider confirmation measured 22/22 correct, zero runtime
+chat fallback, median 16.6 seconds. Keep correctness and original assertions
+first. Compare runtime catalog extensions separately from chat tool fallback;
+measure decision count and elapsed time as well. Preserve all runs and logs.
+
+## F1: free operations toward fixed goals
+
+Hypothesis: treating milestone operations as suggestions and offering native
+active UI bindings enables recovery and exploration without handing execution
+to chat. Existing milestones preserve test ordering and assertion coverage.
+The model can choose any applicable action, repeat navigation, inspect help,
+and verify when evidence is ready. Text inputs from the initial plan remain
+available. Missing choices can trigger at most two schema-constrained catalog
+requests to Gemma; these requests have no tools and cannot change assertions.
+Native catalogs refresh as the UI changes. Repeating the identical operation
+in the identical observed state twice removes that stagnant choice.
+
+Prediction: retain the eleven-workflow correctness with few extensions; broad
+catalogs and an explicit verification selection may increase decision time.
+Begin with a mixed visual/Ido/Org pilot before a repeated full comparison.

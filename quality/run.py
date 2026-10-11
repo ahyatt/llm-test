@@ -22,6 +22,7 @@ parser.add_argument("label")
 parser.add_argument("--repeats", type=int, default=1)
 parser.add_argument("--case", type=int, action="append", help="Case number, 1..11")
 parser.add_argument("--reasoning", action="store_true")
+parser.add_argument("--free", action="store_true", help="Free decision actions")
 parser.add_argument("--routing", choices=["throughput", "latency"],
                     default="throughput")
 parser.add_argument("--model", default="google/gemma-4-31b-it")
@@ -61,6 +62,8 @@ for repeat in range(1, args.repeats + 1):
                    LLM_TEST_QUALITY_INDEX=str(index),
                    LLM_TEST_QUALITY_PROCESS=str(prefix) + ".process.json",
                    LLM_TEST_QUALITY_LLM_LOG=str(prefix) + ".llm.log")
+        if args.free:
+            env["LLM_TEST_QUALITY_FREE"] = "true"
         if args.reasoning:
             env["LLM_TEST_QUALITY_REASONING"] = "true"
         started = time.monotonic()
@@ -88,6 +91,7 @@ for repeat in range(1, args.repeats + 1):
         record.update(repeat=repeat, case=number, scenario=filename,
                       revision=revision, source_hash=source_hash,
                       model=args.model, reasoning=args.reasoning, routing=args.routing,
+                      free=args.free,
                       emacs_version=emacs_version)
         logs = re.findall(r"^llm-test debug log: (.*)$", trace, re.MULTILINE)
         if logs:

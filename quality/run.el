@@ -33,6 +33,7 @@
 (defvar llm-test-quality-chat-calls 0)
 (defvar llm-test-quality-planner-calls 0)
 (defvar llm-test-quality-fallback-calls 0)
+(defvar llm-test-quality-extension-calls 0)
 (defvar llm-test-quality-decision-calls 0)
 (defvar llm-test-quality-planner-seconds 0)
 (defvar llm-test-quality-decision-seconds 0)
@@ -42,6 +43,11 @@
   (let ((start (float-time)))
     (unwind-protect (apply fn args)
       (cl-incf llm-test-quality-planner-seconds (- (float-time) start)))))
+
+(advice-add 'llm-test--extend-decision-catalog :around
+            (lambda (fn &rest args)
+              (cl-incf llm-test-quality-extension-calls)
+              (apply fn args)))
 
 (advice-add 'llm-test--plan-decision-actions :around
             #'llm-test-quality-time-planner)
@@ -167,6 +173,9 @@
        (llm-test-decision-provider
         (make-llm-typesafe :key (plist-get credentials :typesafe)))
        (llm-test-plan-decision-actions t)
+       (llm-test-free-decision-actions (getenv "LLM_TEST_QUALITY_FREE"))
+       (llm-test-decision-max-actions
+        (if (getenv "LLM_TEST_QUALITY_FREE") 60 30))
        (llm-test-debug 'file)
        (llm-test-max-iterations 12)
        (llm-log t)
@@ -198,6 +207,7 @@
                         :seconds elapsed :chat_calls llm-test-quality-chat-calls
                         :planner_calls llm-test-quality-planner-calls
                         :fallback_chat_calls llm-test-quality-fallback-calls
+                        :extension_calls llm-test-quality-extension-calls
                         :decision_calls llm-test-quality-decision-calls
                         :planner_seconds llm-test-quality-planner-seconds
                         :decision_seconds llm-test-quality-decision-seconds
