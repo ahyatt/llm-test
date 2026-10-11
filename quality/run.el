@@ -92,7 +92,7 @@
                              :chat-model "google/gemma-4-26b-a4b-it"
                              :default-chat-non-standard-params
                              (when (getenv "LLM_TEST_QUALITY_REASONING")
-                               '(("reasoning" . ((enabled . t)))
+                               '(("reasoning" . ((effort . "low")))
                                  ("provider" . ((require_parameters . t)
                                                 (sort . "throughput")))))))
        (llm-test-planner-provider llm-test-provider)

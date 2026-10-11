@@ -52,15 +52,15 @@ function concatenates them into a single string."
                  '(text-mode auto-fill-mode)))
   (cl-letf (((symbol-function 'llm-test--decision-key-actions)
              (lambda (_) nil)))
-	   (should (member '(text "sample text" "Type sample text")
-			   (llm-test--decision-actions nil "Insert some text")))
-	   (let ((sample (seq-find
-			  (lambda (action) (string-match-p "sample sentence"
-							   (nth 2 action)))
-			  (llm-test--decision-actions
-			   nil "Type a sentence longer than 80 characters"))))
-	     (should (> (length (cadr sample)) 80))
-	     (should-not (string-match-p "\n" (cadr sample))))))
+    (should (member '(text "sample text" "Type sample text")
+                    (llm-test--decision-actions nil "Insert some text")))
+    (let ((sample (seq-find
+                   (lambda (action) (string-match-p "sample sentence"
+                                                    (nth 2 action)))
+                   (llm-test--decision-actions
+                    nil "Type a sentence longer than 80 characters"))))
+      (should (> (length (cadr sample)) 80))
+      (should-not (string-match-p "\n" (cadr sample))))))
 
 (ert-deftest llm-test-action-plan-parse-and-catalog ()
   "Parse instructions, user actions, and distinct assertions."
@@ -106,7 +106,7 @@ function concatenates them into a single string."
 
 (ert-deftest llm-test-stage-checks-precede-later-mutations ()
   "Intermediate evidence is checked before the next milestone changes it."
-  (let ((answers '(execute v0 execute v0))
+  (let ((answers '(execute v0 execute v0 passed))
         (executed nil) (contexts nil))
     (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
                (lambda (&rest _) "\"{\\\"minibuffer\\\":{\\\"active\\\":false}}\""))
@@ -115,7 +115,8 @@ function concatenates them into a single string."
               ((symbol-function 'llm-decide)
                (lambda (_ questions context)
                  (push context contexts)
-                 (list (cons 'action (make-llm-decision-choice
+                 (list (cons (llm-question-name (car questions))
+                             (make-llm-decision-choice
                                       :choice (pop answers) :confidence 0.95))))))
 	     (let ((result
 		    (llm-test--run-decision-test
@@ -129,7 +130,7 @@ function concatenates them into a single string."
 							       (verify "Beta visible" "Check" nil))))))))
                (should (llm-test-result-passed-p result))
                (should (equal (reverse executed) '("alpha" "beta")))
-               (should (= (length contexts) 4))
+        (should (= (length contexts) 5))
                (should (string-match-p "Verify.*Alpha visible" (car contexts)))))))
 
 (ert-deftest llm-test-stage-unavailable-evidence-hands-off ()
@@ -149,7 +150,7 @@ function concatenates them into a single string."
 (ert-deftest llm-test-action-plan-requires-schema-capability ()
   "Do not silently omit the schema for a provider without support."
   (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) nil)))
-	   (should-error (llm-test--plan-decision-actions nil "setup" "test"))))
+    (should-error (llm-test--plan-decision-actions nil "setup" "test"))))
 
 (ert-deftest llm-test-action-plan-rejects-invalid-actions ()
   "Reject Elisp, malformed commands, and plans without assertions."
@@ -162,7 +163,7 @@ function concatenates them into a single string."
       (json-serialize
        `(:instructions "Do the test" :actions
                        ,(vector action '(:kind "verify" :value "done"
-                                               :description "Verify")))))))
+                                         :description "Verify")))))))
   (should-error
    (llm-test--parse-action-plan
     "{\"instructions\":\"Type\",\"actions\":[{\"kind\":\"buffer-input\",\"value\":\"x\",\"description\":\"Type\"}]}")))
@@ -170,9 +171,9 @@ function concatenates them into a single string."
 (ert-deftest llm-test-plan-verifies-all-assertions-with-history ()
   "Each assertion is judged separately and later decisions see the history."
   (let* ((plan '(:instructions "Type then verify both facts"
-			       :actions ((buffer-input "abc" "Type abc")
-					 (verify "Text visible" "Check text")
-					 (verify "No newline" "Check newline"))))
+                 :actions ((buffer-input "abc" "Type abc")
+                           (verify "Text visible" "Check text")
+                           (verify "No newline" "Check newline"))))
          (answers (list (make-llm-decision-choice :choice 'a0 :confidence 0.9)
                         (make-llm-decision-choice :choice 'a1 :confidence 0.9)
                         (make-llm-decision-bool :confidence 0.95)
@@ -188,12 +189,12 @@ function concatenates them into a single string."
                  (push context contexts)
                  (list (cons (llm-question-name (car questions))
                              (pop answers))))))
-	     (let ((result (llm-test--run-decision-test nil nil "setup" "test" plan)))
-               (should (llm-test-result-passed-p result))
-               (should (= (length executed) 1))
-               (should (= (length contexts) 5))
-               (should (string-match-p "Text visible.*probability 0.95" (car contexts)))
-               (should (string-match-p "buffer-input" (car contexts)))))))
+      (let ((result (llm-test--run-decision-test nil nil "setup" "test" plan)))
+        (should (llm-test-result-passed-p result))
+        (should (= (length executed) 1))
+        (should (= (length contexts) 5))
+        (should (string-match-p "Text visible.*probability 0.95" (car contexts)))
+        (should (string-match-p "buffer-input" (car contexts)))))))
 
 (ert-deftest llm-test-action-plan-accepts-single-json-fence ()
   "Accept the formatting sometimes added by chat planners."
@@ -207,11 +208,11 @@ function concatenates them into a single string."
   "Only offer typing actions in their corresponding input context."
   (dolist (active '(nil t null))
     (let ((plan '(:instructions "Select a buffer"
-				:actions ((minibuffer-input "name" "Name")
-					  (buffer-input "text" "Text")
-					  (command switch-to-buffer "Switch")
-					  (verify "done" "Verify")
-					  (fail "wrong" "Fail")))))
+                  :actions ((minibuffer-input "name" "Name")
+                            (buffer-input "text" "Text")
+                            (command switch-to-buffer "Switch")
+                            (verify "done" "Verify")
+                            (fail "wrong" "Fail")))))
       (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
                  (lambda (&rest _)
                    (prin1-to-string
@@ -231,7 +232,7 @@ function concatenates them into a single string."
                                          (string-prefix-p "buffer-input/" label))
                                        labels) t) (not (eq active t)))))
                    nil)))
-               (should-not (llm-test--run-decision-test nil nil "" "" plan))))))
+        (should-not (llm-test--run-decision-test nil nil "" "" plan))))))
 
 (ert-deftest llm-test-action-plan-expands-command-input-and-deduplicates ()
   "Normalize command arguments and avoid duplicate verification deadlocks."
@@ -239,8 +240,8 @@ function concatenates them into a single string."
          (plan (llm-test--parse-action-plan
                 (json-serialize
                  `(:instructions "Select then inspect" :actions
-				 ,(vector '(:kind "switch-to-buffer" :value "test-wrap"
-						  :description "Switch") check check)))))
+                   ,(vector '(:kind "switch-to-buffer" :value "test-wrap"
+                              :description "Switch") check check)))))
          (actions (plist-get plan :actions)))
     (should (equal (mapcar #'car actions)
                    '(command minibuffer-input key verify)))
@@ -257,9 +258,9 @@ function concatenates them into a single string."
                  (cl-incf calls)
                  (pcase calls
                    (1 (list (cons 'action (make-llm-decision-choice
-                                           :choice 'a0 :confidence 0.9))))
+                                          :choice 'a0 :confidence 0.9))))
                    (2 (list (cons 'verified (make-llm-decision-bool
-                                             :confidence 0.1))))
+                                            :confidence 0.1))))
                    (3
                     (should (string-match-p "probability 0.1" context))
                     (should (= (length (llm-question-choice-choices
@@ -267,13 +268,13 @@ function concatenates them into a single string."
                     (list (cons 'action (make-llm-decision-choice
                                          :choice 'a0 :confidence 0.9))))
                    (_ (ert-fail "Unexpected additional decision"))))))
-	     (let ((result (llm-test--run-decision-test
-			    nil nil "" ""
-			    '(:instructions "Inspect"
-					    :actions ((verify "Text wraps" "Check")
-						      (fail "Text does not wrap" "Fail"))))))
-               (should-not (llm-test-result-passed-p result))
-               (should (= calls 3))))))
+      (let ((result (llm-test--run-decision-test
+                     nil nil "" ""
+                     '(:instructions "Inspect"
+                       :actions ((verify "Text wraps" "Check")
+                                 (fail "Text does not wrap" "Fail"))))))
+        (should-not (llm-test-result-passed-p result))
+        (should (= calls 3))))))
 
 (ert-deftest llm-test-plan-fail-is-terminal ()
   "A chosen failure ends immediately without an overall pass judgment."
@@ -283,13 +284,13 @@ function concatenates them into a single string."
              (lambda (&rest _)
                (list (cons 'action (make-llm-decision-choice
                                     :choice 'a1 :confidence 0.9))))))
-	   (let ((result (llm-test--run-decision-test
-			  nil nil "setup" "test"
-			  '(:instructions "Inspect"
-					  :actions ((verify "Text wraps" "Check wrap")
-						    (fail "Text did not wrap" "Fail wrap"))))))
-	     (should-not (llm-test-result-passed-p result))
-	     (should (equal (llm-test-result-reason result) "Text did not wrap")))))
+    (let ((result (llm-test--run-decision-test
+                   nil nil "setup" "test"
+                   '(:instructions "Inspect"
+                     :actions ((verify "Text wraps" "Check wrap")
+                               (fail "Text did not wrap" "Fail wrap"))))))
+      (should-not (llm-test-result-passed-p result))
+      (should (equal (llm-test-result-reason result) "Text did not wrap")))))
 
 (ert-deftest llm-test-decision-pending-setup-observes-selected-mode ()
   "Running a major mode in the wrong buffer does not complete setup."
@@ -325,8 +326,8 @@ function concatenates them into a single string."
               ((symbol-function 'llm-test--decision-act)
                (lambda (_ action) (push action applied)))
               ((symbol-function 'sit-for) (lambda (&rest _) nil)))
-	     (llm-test--decision-complete-mode-setup
-	      nil "Open \"test-buffer\" in text-mode." '(text-mode)))
+      (llm-test--decision-complete-mode-setup
+       nil "Open \"test-buffer\" in text-mode." '(text-mode)))
     (should (equal applied '((command text-mode))))))
 
 (ert-deftest llm-test-provider-from-elisp ()
@@ -432,9 +433,9 @@ function concatenates them into a single string."
     (cl-letf (((symbol-function 'message)
                (lambda (format-string &rest args)
                  (push (apply #'format format-string args) messages))))
-	     (llm-test--log "hello %s" "world")
-	     (should (cl-some (lambda (m) (string-match-p "llm-test: \\[\\+[0-9.]+s\\] hello world" m))
-			      messages)))))
+      (llm-test--log "hello %s" "world")
+      (should (cl-some (lambda (m) (string-match-p "llm-test: \\[\\+[0-9.]+s\\] hello world" m))
+                       messages)))))
 
 (ert-deftest llm-test-log-to-file ()
   "Logging with llm-test--current-debug-file should write to file."

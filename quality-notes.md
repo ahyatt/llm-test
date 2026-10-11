@@ -138,6 +138,22 @@ and [reasoning controls](https://openrouter.ai/docs/guides/best-practices/reason
 Inspect full decision probabilities to distinguish ambiguity from low confidence
 in a selected category. No confidence thresholds were lowered.
 
+Pilot result: visual passed without fallback at 44.3s, Ido was rejected by the
+broad audit after two drafts at 75.5s, and TODO planning timed out at 45s.
+The visual draft was faithful and used no trailing newline. Reasoning helps
+correctness, but default thinking is too slow for the target. Traces:
+`quality/runs/reasoning-real/`.
+
+## Experiment 6: narrower audits, key routing, and low reasoning
+
+Hypothesis: split the audit into assertion/input fidelity and coverage, reject
+only a clear defect, and use execution plus a final verdict against the original
+YAML to handle ambiguity. Numbered action occurrences distinguish legitimate
+repeated commands. Planned key bindings become part of the observation, exposing
+mode remapping such as Ido's C-x b without assuming every mode has a minor-mode
+indicator. Use OpenRouter reasoning effort `low` to reduce the planning budget.
+Predict a substantial improvement in both correctness and cold-run latency.
+
 ## Lessons
 
 Pending measurements.

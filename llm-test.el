@@ -177,12 +177,12 @@ Explicit PROVIDER takes precedence."
 ;;; Data Structures
 
 (cl-defstruct llm-test-spec
-	      "A single test specification."
-	      description expected-failure)
+  "A single test specification."
+  description expected-failure)
 
 (cl-defstruct llm-test-group
-	      "A group of tests with shared setup."
-	      name setup tests)
+  "A group of tests with shared setup."
+  name setup tests)
 
 ;;; YAML Parsing
 
@@ -232,6 +232,7 @@ The YAML should contain a single group document with keys:
 (defconst llm-test--frame-state-helper-elisp
   "(require 'cl-lib)
 (require 'json)
+(defvar llm-test--observed-keys nil)
 
 (defun llm-test--plain-string (value)
   (cond
@@ -407,6 +408,13 @@ The YAML should contain a single group document with keys:
              (list :number selected-win-num
                    :buffer (buffer-name (window-buffer (selected-window))))
              :windows windows
+             :key-bindings
+             (let ((bindings (make-hash-table :test 'equal)))
+               (dolist (key llm-test--observed-keys)
+                 (let ((command (key-binding (kbd key) t)))
+                   (when (symbolp command)
+                     (puthash key (symbol-name command) bindings))))
+               bindings)
              :minibuffer (if mini-win
                              (with-current-buffer (window-buffer mini-win)
                                (list :active t
@@ -423,55 +431,55 @@ Returns a JSON object with `windows' (array of window objects each
 having buffer, mode, selected, point, lines) and `minibuffer'
 \(object with active, and optionally prompt and input).")
 (cl-defun llm-test--start-emacs (&key extra-load-path init-forms)
-	  "Start a fresh Emacs process for testing.
+  "Start a fresh Emacs process for testing.
 EXTRA-LOAD-PATH is a list of directories to add to the subprocess
 `load-path'.
 
 INIT-FORMS is a list of elisp forms to evaluate at startup.  Returns a
 plist with :process, :server-name, :socket-dir, and :init-file."
-	  (let* ((server-name (format "llm-test-%d-%d"
-				      (emacs-pid)
-				      (cl-incf llm-test--server-name-counter)))
-		 (socket-dir (make-temp-file "llm-test-socket-" t))
-		 (init-file (make-temp-file "llm-test-init-" nil ".el"))
-		 (_ (with-temp-file init-file
-		      (insert (format "(setq server-socket-dir %S server-name %S)\n"
-				      socket-dir server-name))
-		      ;; Disable native compilation to avoid noise in tests.
-		      (insert "(setq native-comp-deferred-compilation nil)\n")
-		      (insert llm-test--frame-state-helper-elisp "\n")
-		      (dolist (dir extra-load-path)
-			(insert (format "(add-to-list 'load-path %S)\n" dir)))
-		      (dolist (form init-forms)
-			(insert (format "%S\n" form)))))
-		 (process (start-process
-			   (format "llm-test-emacs-%s" server-name)
-			   (format " *llm-test-emacs-%s*" server-name)
-			   llm-test-emacs-executable
-			   "-Q"
-			   "-l" init-file
-			   (format "--daemon=%s" server-name))))
-	    ;; Wait for the daemon to be ready by polling for the socket file.
-	    (let ((deadline (+ (float-time) llm-test-timeout))
-		  (socket-file (expand-file-name server-name socket-dir)))
-	      (while (and (< (float-time) deadline)
-			  (not (file-exists-p socket-file)))
-		(sit-for 0.1))
-	      (unless (file-exists-p socket-file)
-		(when (process-live-p process)
-		  (kill-process process))
-		(error "Timed out waiting for test Emacs daemon to start")))
-	    ;; Set the frame dimensions so that window-based visibility queries
-	    ;; return meaningful results in the daemon.
-	    (let ((frame-info (list :process process
-				    :server-name server-name
-				    :socket-dir socket-dir
-				    :init-file init-file)))
-	      (llm-test--eval-in-emacs
-	       frame-info
-	       (format "(set-frame-size (selected-frame) %d %d)"
-		       llm-test-frame-width llm-test-frame-height))
-	      frame-info)))
+  (let* ((server-name (format "llm-test-%d-%d"
+                              (emacs-pid)
+                              (cl-incf llm-test--server-name-counter)))
+         (socket-dir (make-temp-file "llm-test-socket-" t))
+         (init-file (make-temp-file "llm-test-init-" nil ".el"))
+         (_ (with-temp-file init-file
+              (insert (format "(setq server-socket-dir %S server-name %S)\n"
+                              socket-dir server-name))
+              ;; Disable native compilation to avoid noise in tests.
+              (insert "(setq native-comp-deferred-compilation nil)\n")
+              (insert llm-test--frame-state-helper-elisp "\n")
+              (dolist (dir extra-load-path)
+                (insert (format "(add-to-list 'load-path %S)\n" dir)))
+              (dolist (form init-forms)
+                (insert (format "%S\n" form)))))
+         (process (start-process
+                   (format "llm-test-emacs-%s" server-name)
+                   (format " *llm-test-emacs-%s*" server-name)
+                   llm-test-emacs-executable
+                   "-Q"
+                   "-l" init-file
+                   (format "--daemon=%s" server-name))))
+    ;; Wait for the daemon to be ready by polling for the socket file.
+    (let ((deadline (+ (float-time) llm-test-timeout))
+          (socket-file (expand-file-name server-name socket-dir)))
+      (while (and (< (float-time) deadline)
+                  (not (file-exists-p socket-file)))
+        (sit-for 0.1))
+      (unless (file-exists-p socket-file)
+        (when (process-live-p process)
+          (kill-process process))
+        (error "Timed out waiting for test Emacs daemon to start")))
+    ;; Set the frame dimensions so that window-based visibility queries
+    ;; return meaningful results in the daemon.
+    (let ((frame-info (list :process process
+                            :server-name server-name
+                            :socket-dir socket-dir
+                            :init-file init-file)))
+      (llm-test--eval-in-emacs
+       frame-info
+       (format "(set-frame-size (selected-frame) %d %d)"
+               llm-test-frame-width llm-test-frame-height))
+      frame-info)))
 
 (defun llm-test--wrap-eval-with-tempfile (sexp tempfile)
   "Return elisp that evaluate SEXP and writes the printed result to TEMPFILE.
@@ -571,29 +579,29 @@ Uses the same temp-file side channel as `llm-test--eval-in-emacs'."
                     (ignore-errors (delete-file tempfile))
                     (when (buffer-live-p buf) (kill-buffer buf)))))
     (futur-let*
-     ((exit-code <- (futur-process-call
-                     "emacsclient" nil buf nil
-                     (format "--socket-name=%s"
-                             (expand-file-name server-name socket-dir))
-                     "--eval" wrapped)))
-     (let ((stdout (when (buffer-live-p buf)
-                     (with-current-buffer buf
-                       (string-trim (buffer-string))))))
-       (cond
-        ((/= exit-code 0)
-         (funcall cleanup)
-         (futur-failed
-          (list 'error
-                (format "Emacsclient eval failed (exit %d): %s"
-                        exit-code (or stdout "")))))
-        (t
-         (condition-case err
-             (let ((result (llm-test--read-eval-tempfile tempfile)))
-               (funcall cleanup)
-               (futur-done result))
-           (error
-            (funcall cleanup)
-            (futur-failed (list 'error (error-message-string err)))))))))))
+        ((exit-code <- (futur-process-call
+                        "emacsclient" nil buf nil
+                        (format "--socket-name=%s"
+                                (expand-file-name server-name socket-dir))
+                        "--eval" wrapped)))
+      (let ((stdout (when (buffer-live-p buf)
+                      (with-current-buffer buf
+                        (string-trim (buffer-string))))))
+        (cond
+         ((/= exit-code 0)
+          (funcall cleanup)
+          (futur-failed
+           (list 'error
+                 (format "Emacsclient eval failed (exit %d): %s"
+                         exit-code (or stdout "")))))
+         (t
+          (condition-case err
+              (let ((result (llm-test--read-eval-tempfile tempfile)))
+                (funcall cleanup)
+                (futur-done result))
+            (error
+             (funcall cleanup)
+             (futur-failed (list 'error (error-message-string err)))))))))))
 
 (defun llm-test--stop-emacs (emacs-info)
   "Stop the test Emacs process described by EMACS-INFO."
@@ -1075,8 +1083,8 @@ suggest-improvement to record it.  This is independent of pass/fail."
   "System prompt for the LLM test agent.")
 
 (cl-defstruct llm-test-result
-	      "The result of running a single test."
-	      passed-p reason suggestions)
+  "The result of running a single test."
+  passed-p reason suggestions)
 
 (defun llm-test--decision-key-actions (emacs-info)
   "Return bound key actions in the selected buffer of EMACS-INFO."
@@ -1337,32 +1345,38 @@ Load mode definitions without enabling the modes or changing test buffers."
          modes))))))
 
 (defun llm-test--audit-action-plan (provider setup test plan)
-  "Ask decision PROVIDER whether PLAN faithfully implements SETUP and TEST."
-  (let* ((choices
-          '((faithful . "The procedure includes the required setup, actions and every original assertion, preserving exact input constraints and intermediate checks")
-            (changed . "The plan changes or weakens an assertion, contradicts an input constraint, or performs a different task")
-            (incomplete . "A required setup, user operation, prompt confirmation, or expected result is missing")
-            (invalid . "An operation is invalid, has the wrong effect, or invents an unsupported prompt or navigation sequence")))
-         (context (format "Original setup:\n%s\nOriginal test:\n%s\nProposed procedure:\n%S\nAudit the original specification, not the plan's self-description. If the specification requests an assertion that should fail, the plan must perform the actions and preserve that assertion rather than replace it with a true one."
+  "Find clear requirement defects in PLAN before running SETUP and TEST.
+An ambiguous audit is not proof of correctness; execution checks remain required."
+  (let* ((print-escape-newlines t)
+         (context (format "Original setup:\n%s\nOriginal test:\n%s\nProposed procedure (input newlines are escaped):\n%S\nA requested false assertion must remain false: preserve the original assertion, execute the actions, and let the check fail."
                           setup test plan))
-         (answer (alist-get
-                  'audit
-                  (llm-decide
-                   provider
-                   (list (make-llm-question-choice
-                          :name 'audit :choices choices
-                          :instructions "Check procedure fidelity before execution. Choose the concrete defect if any, otherwise faithful."))
-                   context)))
-         (choice (and (llm-decision-choice-p answer)
-                      (llm-decision-choice-choice answer)))
-         (confidence (and (llm-decision-choice-p answer)
-                          (llm-decision-choice-confidence answer))))
+         (answers
+          (llm-decide
+           provider
+           (list
+            (make-llm-question-bool
+             :name 'constraints
+             :instructions "Does the plan preserve the original assertions and literal input constraints?"
+             :true-description "No original assertion is weakened or replaced, and planned input obeys explicit constraints."
+             :false-description "A concrete original assertion or input constraint is changed or violated.")
+            (make-llm-question-bool
+             :name 'coverage
+             :instructions "Does the plan include all explicitly requested setup, actions, prompt confirmations, and expected results?"
+             :true-description "Every required part is included; equivalent user actions are allowed."
+             :false-description "A specific required part is missing."))
+           context))
+         problems)
     (llm-test--log "[Plan audit context]\n%s" context)
-    (llm-test--log "[Plan audit] %s (%s)" choice confidence)
-    (if (and (eq choice 'faithful) confidence
-             (>= confidence llm-test-decision-min-confidence))
-        nil
-      (or (cdr (assq choice choices)) "Plan fidelity could not be established"))))
+    (dolist (answer answers)
+      (let ((probability (and (llm-decision-bool-p (cdr answer))
+                              (llm-decision-bool-confidence (cdr answer)))))
+        (llm-test--log "[Plan audit] %s: %s" (car answer) probability)
+        (when (and probability (<= probability 0.2))
+          (push (if (eq (car answer) 'constraints)
+                    "Preserve every original assertion and input constraint exactly; remove input or checks that contradict them"
+                  "Include every required setup, operation, prompt confirmation and expected result")
+                problems))))
+    (when problems (mapconcat #'identity problems "; "))))
 
 (defun llm-test--plan-decision-actions
     (provider setup test &optional emacs-info)
@@ -1417,7 +1431,11 @@ Load mode definitions without enabling the modes or changing test buffers."
             "effects. M-x is a key sequence, not a command name. Use the exact "
             "key sequence requested by the test: a rebound key can invoke a "
             "different command than its usual global binding. Keep assertions "
-            "faithful to the original test even when that makes them fail.")
+            "faithful to the original test even when that makes them fail. "
+            "The frame includes key-bindings for planned keys. Verify mode "
+            "effects through that routing or the resulting UI; do not add "
+            "unobservable variable checks. Do not add exploratory operations "
+            "merely to verify visible text.")
            :response-format schema
            :max-tokens 4000))
          (response nil) (failure nil) (finished nil)
@@ -1514,7 +1532,7 @@ Load mode definitions without enabling the modes or changing test buffers."
         (sit-for 0.1)))))
 
 (defun llm-test--run-legacy-decision-test (provider emacs-info setup test
-						    &optional plan)
+                                           &optional plan)
   "Try to execute SETUP and TEST using decision PROVIDER.
 Return a test result on a confident verdict, or nil to use chat."
   (let ((instructions (format "Setup instructions:\n%s\n\nTest to execute:\n%s"
@@ -1527,7 +1545,7 @@ Return a test result on a confident verdict, or nil to use chat."
     (while (and continue (< step llm-test-decision-max-actions))
       (cl-incf step)
       (let* ((state (read (llm-test--eval-in-emacs
-                           emacs-info llm-test--frame-state-elisp)))
+                          emacs-info llm-test--frame-state-elisp)))
              (actions (seq-take
                        (llm-test--decision-actions emacs-info instructions
                                                    plan)
@@ -1640,7 +1658,7 @@ Return a test result on a confident verdict, or nil to use chat."
                                  (string-match "\\`a\\([0-9]+\\)\\'"
                                                (symbol-name choice))
                                  (string-to-number (match-string 1
-                                                                 (symbol-name choice)))))
+                                                                  (symbol-name choice)))))
                      (action (and index (nth index actions))))
                 (if (not action)
                     (setq continue nil)
@@ -1828,15 +1846,55 @@ A newline character at the end of an entry is a hard buffer newline; entries \
 without it indicate visual wrapping. Point is a character offset. The active \
 minibuffer reports its prompt and literal input. Older observations in the \
 history do not describe the current frame. Verify only facts with evidence; \
-absence of evidence is not an observed contradiction."
+absence of evidence is not an observed contradiction. The key-bindings field \
+reports how the procedure's keys are routed in the current context, including \
+mode remapping; this can show a mode's effect even without a minor-mode indicator."
   "General interpretation of decision observations.")
+
+(defun llm-test--original-test-verdict (provider setup test state history)
+  "Check the original SETUP and TEST against STATE and completed HISTORY."
+  (let* ((answer
+          (alist-get
+           'outcome
+           (llm-decide
+            provider
+            (list (make-llm-question-choice
+                   :name 'outcome
+                   :instructions "Judge the original specification, independently of the planner's checks. Pass only if all original assertions are supported by the current frame or verified intermediate history. A requested assertion that is false must fail, even when the test expects that failure."
+                   :choices
+                   '((passed . "All original required actions and assertions are supported")
+                     (failed . "An original assertion is contradicted or a required action was omitted")
+                     (unobserved . "Evidence for an original requirement is unavailable"))))
+            (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nCurrent frame:\n%s\nCompleted actions and checks:\n%s"
+                    llm-test--decision-observation-guide setup test state
+                    (mapconcat #'identity history "\n")))))
+         (choice (and (llm-decision-choice-p answer)
+                      (llm-decision-choice-choice answer)))
+         (confidence (and (llm-decision-choice-p answer)
+                          (llm-decision-choice-confidence answer))))
+    (llm-test--log "[Original test verdict] %s (%s)" choice confidence)
+    (when (and confidence (>= confidence llm-test-decision-min-confidence)
+               (memq choice '(passed failed)))
+      (make-llm-test-result
+       :passed-p (eq choice 'passed)
+       :reason (format "Original test verdict: %s\n%s"
+                       choice (mapconcat #'identity history "\n"))))))
 
 (defun llm-test--run-stage-decision-test
     (provider emacs-info setup test plan)
   "Execute PLAN's ordered milestones through decision PROVIDER."
   (let ((stages (plist-get plan :stages))
         (stage-index 0) (action-index 0) (verified nil)
-        (history nil) (result nil) (running t) (step 0))
+        (history nil) (result nil) (running t) (step 0)
+        (print-escape-newlines t))
+    (llm-test--eval-in-emacs
+     emacs-info
+     (format "(setq llm-test--observed-keys '%S)"
+             (delete-dups
+              (cl-loop for stage in stages
+                       append (cl-loop for action in (plist-get stage :actions)
+                                       when (eq (car action) 'key)
+                                       collect (cadr action))))))
     (while (and running (< step llm-test-decision-max-actions))
       (cl-incf step)
       (let* ((state (read (llm-test--eval-in-emacs
@@ -1952,9 +2010,8 @@ absence of evidence is not an observed contradiction."
               (cl-incf stage-index)
               (setq action-index 0 verified nil)
               (when (= stage-index (length stages))
-                (setq result (make-llm-test-result
-                              :passed-p t
-                              :reason (mapconcat #'identity (reverse history) "\n"))
+                (setq result (llm-test--original-test-verdict
+                              provider setup test state (reverse history))
                       running nil))))))))
     (setq llm-test--decision-history (reverse history))
     result))
@@ -2142,7 +2199,7 @@ Returns a list of `llm-test-group' structs."
 
 (cl-defun llm-test-register-tests (directory &key provider extra-load-path
                                              init-forms)
-	  "Register YAML test specs from DIRECTORY with ERT.
+  "Register YAML test specs from DIRECTORY with ERT.
 PROVIDER is the LLM provider to use; defaults to `llm-test-provider'
 or the Elisp in `llm-test-provider-elisp-environment-variable'.
 
@@ -2150,37 +2207,37 @@ EXTRA-LOAD-PATH is a list of directories to add to the test subprocess
 `load-path'.
 
 INIT-FORMS is a list of elisp forms to evaluate in the subprocess at startup."
-	  (let ((groups (llm-test-load-directory directory)))
-	    (dolist (group groups)
-	      (let ((group-slug (llm-test--slugify (llm-test-group-name group)))
-		    (setup (llm-test-group-setup group)))
-		(cl-loop for test in (llm-test-group-tests group)
-			 for idx from 1
-			 for test-name = (intern (format "llm-test/%s/%d" group-slug idx))
-			 for description = (llm-test-spec-description test)
-			 do (let ((the-test test)
-				  (the-setup setup)
-				  (the-provider provider)
-				  (the-load-path extra-load-path)
-				  (the-init-forms init-forms))
-			      (ert-set-test
-			       test-name
-			       (make-ert-test
-				:name test-name
-				:expected-result-type (if (llm-test-spec-expected-failure the-test) :failed :passed)
-				:documentation (format "LLM test: %s (test %d)\n%s"
-						       (llm-test-group-name group)
-						       idx description)
-				:body (lambda ()
-					(let ((emacs-info (llm-test--start-emacs
-							   :extra-load-path the-load-path
-							   :init-forms the-init-forms)))
-					  (unwind-protect
-					      (let ((result (llm-test--run-test
-							     the-provider emacs-info
-							     the-setup the-test)))
-						(llm-test--report-result result))
-					    (llm-test--stop-emacs emacs-info))))))))))))
+  (let ((groups (llm-test-load-directory directory)))
+    (dolist (group groups)
+      (let ((group-slug (llm-test--slugify (llm-test-group-name group)))
+            (setup (llm-test-group-setup group)))
+        (cl-loop for test in (llm-test-group-tests group)
+                 for idx from 1
+                 for test-name = (intern (format "llm-test/%s/%d" group-slug idx))
+                 for description = (llm-test-spec-description test)
+                 do (let ((the-test test)
+                          (the-setup setup)
+                          (the-provider provider)
+                          (the-load-path extra-load-path)
+                          (the-init-forms init-forms))
+                      (ert-set-test
+                       test-name
+                       (make-ert-test
+                        :name test-name
+                        :expected-result-type (if (llm-test-spec-expected-failure the-test) :failed :passed)
+                        :documentation (format "LLM test: %s (test %d)\n%s"
+                                               (llm-test-group-name group)
+                                               idx description)
+                        :body (lambda ()
+                                (let ((emacs-info (llm-test--start-emacs
+                                                   :extra-load-path the-load-path
+                                                   :init-forms the-init-forms)))
+                                  (unwind-protect
+                                      (let ((result (llm-test--run-test
+                                                     the-provider emacs-info
+                                                     the-setup the-test)))
+                                        (llm-test--report-result result))
+                                    (llm-test--stop-emacs emacs-info))))))))))))
 
 (defun llm-test--report-result (result)
   "Report RESULT as an ERT pass or failure.
