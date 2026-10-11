@@ -237,6 +237,72 @@ function concatenates them into a single string."
                    '((minibuffer-input "runtime-token"
                                        "Enter observed token" nil "minibuffer"))))))
 
+(ert-deftest llm-test-free-agent-resumes-after-catalog-expansion ()
+  "Missing runtime input is requested as choices and then executed by decisions."
+  (let ((typed nil) (calls 0) (requests 0))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
+               (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_) (if typed "{\"message\":\"entered\"}" "{}")))
+              ((symbol-function 'llm-test--decision-key-actions)
+               (lambda (_) nil))
+              ((symbol-function 'llm-test--planner-provider)
+               (lambda (&optional _) 'planner))
+              ((symbol-function 'llm-test--extend-decision-catalog)
+               (lambda (provider _ _)
+                 (should (eq provider 'planner))
+                 (cl-incf requests)
+                 '((buffer-input "observed-value" "Copy visible value" nil "buffer"))))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ a) (setq typed (cadr a)) "typed"))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-decide)
+               (lambda (_ questions _)
+                 (cl-incf calls)
+                 (when (= calls 2)
+                   (should (string-match-p
+                            "EXACT literal \"observed-value\""
+                            (cdar (llm-question-choice-choices (cadr questions))))))
+                 (list (cons 'verdict
+                             (make-llm-decision-choice
+                              :choice (if typed 'verify 'continue) :confidence 0.95))
+                       (cons 'action
+                             (make-llm-decision-choice
+                              :choice (if (= calls 1) 'extend 'a0)
+                              :confidence 0.95))))))
+      (should (llm-test-result-passed-p
+               (llm-test--run-free-decision-test
+                nil nil "" ""
+                '(:instructions "Copy a visible runtime value"
+                  :stages ((:goal "Copied"
+                            :actions ((request-input "Visible value" "Discover" nil "buffer")
+                                      (verify "Copied" "Check" nil))))))))
+      (should (equal typed "observed-value"))
+      (should (= requests 1))
+      (should (= calls 3)))))
+
+(ert-deftest llm-test-free-run-retains-explicit-planner-provider ()
+  "Runtime catalog requests retain the provider passed to the test runner."
+  (let ((llm-test-plan-decision-actions t)
+        (llm-test-free-decision-actions t)
+        (llm-test-planner-provider nil)
+        (process-environment (copy-sequence process-environment)))
+    (setenv "LLM_TEST_PLANNER_PROVIDER_ELISP" nil)
+    (cl-letf (((symbol-function 'llm-test--resolve-debug) (lambda () nil))
+              ((symbol-function 'llm-test--decision-provider) (lambda () 'decision))
+              ((symbol-function 'llm-test--plan-decision-actions)
+               (lambda (provider &rest _)
+                 (should (eq provider 'explicit))
+                 '(:instructions "Test" :stages nil)))
+              ((symbol-function 'llm-test--audit-action-plan) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--run-decision-test)
+               (lambda (&rest _)
+                 (should (eq (llm-test--planner-provider) 'explicit))
+                 (make-llm-test-result :passed-p t :reason "done"))))
+      (should (llm-test-result-passed-p
+               (llm-test--run-test 'explicit nil ""
+                                   (make-llm-test-spec :description "Test")))))))
+
 (ert-deftest llm-test-stage-retains-dismissed-prompt-evidence ()
   "Verification retains observed input after confirming closes the prompt."
   (let ((closed nil) (calls 0))

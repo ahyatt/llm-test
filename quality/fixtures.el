@@ -52,7 +52,8 @@ A wrong reply leaves the panel open and asks again."
                    Buffer-menu-other-window Buffer-menu-2-window))
   (advice-add command :after
               (lambda (&rest _)
-                (when (equal (buffer-name) llm-test-quality-target-name)
+                (when (equal (buffer-name (window-buffer (selected-window)))
+                             llm-test-quality-target-name)
                   (setq llm-test-quality-menu-selected t)))))
 
 (provide 'llm-test-quality-fixtures)

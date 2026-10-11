@@ -678,3 +678,21 @@ invent a highlight check where the test only requests successful replacement.
 Retain compact visible observations (including highlights and buffer text) so
 later intermediate judgments can use evidence actually seen. Correct the fixture
 load and repeat the exploration pilot, then the broader suite if promising.
+
+F5 findings: query-replace passed with broad outcome goals. The panel still
+received a descriptive placeholder literal rather than the actual visible
+runtime token; decisions repeatedly tried to correct that text instead of
+requesting new input. Buffer Menu used native C-n/RET to select the generated
+buffer, but the new oracle/advice read the evaluator's current buffer rather
+than the selected window's buffer, incorrectly rejecting the achieved result.
+Preserve the original measurements and note the oracle defect explicitly.
+
+## F6: exact literal semantics and selected-window oracles
+
+Hypothesis: quote input values and explicitly describe typing as EXACT literal
+execution. Action descriptions cannot stand for runtime substitution. If the
+visible required value is absent from the input choices, request catalog
+expansion. Detect repeated stagnant actions using compact visible state rather
+than incidental messages. Correct the new oracles to inspect the selected window,
+and retain explicit per-test planner providers during runtime catalog requests.
+No change to the confidence threshold or to the original test assertions.

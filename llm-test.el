@@ -93,6 +93,7 @@ operations and judges their results as the frame changes."
 
 (defcustom llm-test-free-decision-actions nil
   "When non-nil, let decisions pursue milestones with alternative actions.
+Requires `llm-test-plan-decision-actions' and a decision provider.
 Planned actions are suggestions.  Native UI bindings are added dynamically."
   :type 'boolean
   :group 'llm-test)
@@ -2617,17 +2618,20 @@ Requests missing choices from chat without exposing execution tools."
                        emacs-info stage pool frame))
              (catalog
               (seq-remove
-               (lambda (a) (>= (cl-count (list stage-index state
+               (lambda (a) (>= (cl-count (list stage-index observation
                                                (seq-take a 2))
                                         seen :test #'equal) 2)) catalog))
              (choices
               (append
                (cl-loop for a in catalog for i from 0
                         collect (cons (intern (format "a%d" i))
-                                      (format "%s/%s: %s"
-                                              (car a) (cadr a) (nth 2 a))))
+                                      (if (memq (car a) '(buffer-input minibuffer-input))
+                                          (format "%s/Type EXACT literal %S: %s"
+                                                  (car a) (cadr a) (nth 2 a))
+                                        (format "%s/%s: %s"
+                                                (car a) (cadr a) (nth 2 a)))))
                (when (< extensions llm-test-decision-max-extensions)
-                 '((extend . "Request missing actions or input from chat; existing choices cannot accomplish the current goal")))
+                 '((extend . "Request new actions or EXACT literal input from chat: the needed visible value is not present among the input choices, or an operation is missing")))
                '((stuck . "Stop: no useful operation remains and the goal cannot be judged")))))
         (unless (equal observation last-observation)
           (push (format "Milestone %d observed visible state: %S"
@@ -2657,7 +2661,7 @@ Requests missing choices from chat without exposing execution tools."
                   (make-llm-question-choice
                    :name 'action :choices choices
                    :instructions
-                   "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Suggestions are not a fixed sequence, but normally complete their prerequisites before later actions. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. A key may have different effects in different modes. Request expansion only when necessary input or operations are missing."))
+                   "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Suggestions are not a fixed sequence, but normally complete their prerequisites before later actions. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing."))
                  context))
                (verdict (alist-get 'verdict answers))
                (answer
@@ -2711,7 +2715,7 @@ Requests missing choices from chat without exposing execution tools."
             (_
              (let ((action (nth (string-to-number (substring (symbol-name choice) 1))
                                 catalog)))
-               (push (list stage-index state (seq-take action 2)) seen)
+               (push (list stage-index observation (seq-take action 2)) seen)
                (condition-case err
                    (let ((outcome (llm-test--decision-act emacs-info action)))
                      (push (format "Action %S => %s" action outcome) history)
@@ -2822,6 +2826,10 @@ so that Emacs remains responsive."
                     :context llm-test--system-prompt
                     :tools tools)))
          (llm-test--decision-history nil)
+         (llm-test-planner-provider
+          (if (and llm-test-plan-decision-actions llm-test-free-decision-actions)
+              (llm-test--planner-provider provider)
+            llm-test-planner-provider))
          (decision-plan nil)
          (done nil)
          (final-result nil))
