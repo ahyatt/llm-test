@@ -696,3 +696,18 @@ expansion. Detect repeated stagnant actions using compact visible state rather
 than incidental messages. Correct the new oracles to inspect the selected window,
 and retain explicit per-test planner providers during runtime catalog requests.
 No change to the confidence threshold or to the original test assertions.
+
+F6 findings: the unknown token was successfully requested from chat as a new
+literal choice and executed by TypeSafe, with no chat tool fallback. Native
+Buffer Menu navigation sometimes selected the wrong row and treated the unmet
+target goal as terminal failure. That is a recovery opportunity, not proof that
+the intended selection happened. Preserve all pilot measurements.
+
+## F7: distinguish unfinished navigation from completed-result failure
+
+Hypothesis: explicitly compare visible cursor text to the requested row, heading,
+or selection before activating/editing. Wrong navigation targets remain unfinished
+operations and permit recovery; genuine false assertions after correct requested
+operations must still fail. Add native list-buffers to the general buffer/window
+binding catalog so the model can reopen a list after an incorrect selection.
+Compare negative assertion behavior and both unfamiliar UI workflows twice.
