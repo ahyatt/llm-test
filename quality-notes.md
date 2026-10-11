@@ -219,3 +219,19 @@ pre-execution fidelity audit, and set planner temperature to zero. Avoid a
 second whole-test judgment that merely repeats supported milestone checks.
 Correct key-routing observations and teach the planner to anchor after
 structural edits. Keep every actual command and verification in the trace.
+
+Experiment 10 result: 2/6 correct, no chat fallbacks, median 15.6 seconds.
+Visual and Ido succeeded. TODO input added an unrequested blank line; checklist
+input indented the heading, making it a list item and producing [0/0]. Two plans
+used malformed M- < notation and were rejected. The observations and execution
+protocol work better, but initial planning is still the dominant quality risk.
+
+## Experiment 11: explicit literal-text specifications and bounded repair
+
+Hypothesis: state column-zero and exactly-one-newline requirements in the Org
+scenarios, distinguish presentation indentation from literal input generally,
+and allow one initial revision for invalid JSON or native key validation errors,
+as already allowed for audit defects. This should eliminate syntax errors
+without introducing runtime chat or task-specific execution logic. Teach the
+planner the existing visible-bounds/newline evidence so it does not add
+unnecessary inspection actions. Target all six correct with no runtime fallback.

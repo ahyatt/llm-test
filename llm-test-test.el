@@ -195,7 +195,7 @@ function concatenates them into a single string."
       (let ((result (llm-test--run-decision-test nil nil "setup" "test" plan)))
         (should (llm-test-result-passed-p result))
         (should (= (length executed) 1))
-        (should (= (length contexts) 4))
+        (should (= (length contexts) 5))
         (should (string-match-p "Text visible.*probability 0.95" (car contexts)))
         (should (string-match-p "buffer-input" (car contexts)))))))
 
@@ -716,6 +716,45 @@ function concatenates them into a single string."
          (selected (llm-test-test--selected-window state)))
     (should (equal (alist-get "buffer" selected nil nil #'string=)
                    "B"))))
+
+(ert-deftest llm-test-chat-command-rejects-evaluation ()
+  "Removing the Lisp tool also excludes interactive evaluation commands."
+  (let* ((tools (llm-test--make-tools nil (list nil)))
+         (command (seq-find (lambda (tool)
+                              (equal (llm-tool-name tool) "run-command")) tools)))
+    (dolist (name '("eval-expression" "pp-eval-expression" "ielm" "load-file"
+                    "switch-to-buffer) (eval-buffer"))
+      (should-error (funcall (llm-tool-function command) #'ignore name)))
+    (should (llm-test--user-command-p "org-todo"))))
+
+(ert-deftest llm-test-planner-rejects-unbound-key ()
+  "A provider ignoring the schema must not introduce invented keyboard text."
+  (cl-letf (((symbol-function 'llm-capabilities)
+             (lambda (_) '(json-response)))
+            ((symbol-function 'llm-test--planning-reference)
+             (lambda (&rest _) '(:commands ("next-line") :keys ("C-n"))))
+            ((symbol-function 'llm-chat-async)
+             (lambda (_provider _prompt success _error)
+               (funcall success
+                        "{\"instructions\":\"Move\",\"stages\":[{\"goal\":\"Moved\",\"actions\":[{\"kind\":\"key\",\"value\":\"M- consulted <\",\"description\":\"Move\",\"optional\":false}],\"checks\":[\"Moved\"]}]}")
+               nil)))
+    (should-error (llm-test--plan-decision-actions nil "" "" t))))
+
+(ert-deftest llm-test-frame-key-routing-uses-selected-buffer ()
+  "Report local mode bindings rather than the server evaluation buffer's map."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (progn
+          (llm-test--eval-in-emacs
+           info "(progn (switch-to-buffer \"routing\") (org-mode)
+                        (setq llm-test--observed-keys '(\"C-c C-t\")))")
+          (let* ((state (read (llm-test--eval-in-emacs
+                              info llm-test--frame-state-elisp)))
+                 (frame (json-parse-string state :object-type 'alist)))
+            (should (equal (alist-get 'C-c\ C-t
+                                      (alist-get 'key-bindings frame))
+                           "org-todo"))))
+      (llm-test--stop-emacs info))))
 
 (ert-deftest llm-test-chat-tools-exclude-elisp ()
   "Neither direct chat nor fallback chat can request Lisp evaluation."

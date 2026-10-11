@@ -14,7 +14,7 @@ test infrastructure.
 2. ~llm-test~ parses these YAML files and registers an ERT test for each spec.
 3. When a test runs, a fresh Emacs process (~emacs -Q~) is launched as a daemon.
 4. An LLM agent interprets the test description, drives the fresh Emacs via
-   tool calls (eval elisp, send keys, inspect buffers, etc.), and determines
+   user actions (run commands, send keys, type text, etc.), and determines
    whether the test passes or fails.
 
 ** The Agent Loop
@@ -51,30 +51,45 @@ limit and confidence threshold are configurable through
 ** Experimental planned decision actions
 
 Set ~llm-test-plan-decision-actions~ to non-nil alongside a decision provider.
-Before the decision loop, the configured chat provider generates instructions
-from the YAML and a catalog of up to 24 actions.  Actions include interactive
-command names, literal buffer input, literal minibuffer input, key sequences,
-and explicit Verify, Fail, and Judge choices.  For example, switching buffers
-uses ~switch-to-buffer~, minibuffer input, then ~RET~.  Plans cannot contain
-Elisp evaluation actions.  The planner requests JSON Schema output with an
-enum for these action kinds; the parser validates the returned plan as well.
-The planner provider must advertise ~json-response~ so ~llm~ sends the schema
-instead of silently omitting it.
+Before execution, the configured chat provider generates instructions and up to
+12 ordered milestones from the YAML. Each milestone contains user operations
+and separate assertions about the result. Operations have four kinds:
+~command~, ~key~, ~buffer-input~, and ~minibuffer-input~. For example, selecting
+a new buffer requires ~switch-to-buffer~, literal minibuffer input, then ~RET~.
+Repeated operations are preserved as distinct occurrences. Conditional prompt
+responses can be explicitly optional; other operations execute once in order.
+Plans are limited to 60 operations and assertions in total.
 
-The decision provider sees the current frame, generated instructions, and the
-complete action and judgment history on every iteration.  Each Verify choice
-receives a separate boolean judgment against the observed state.  The runner
-passes only after every planned assertion is verified; selecting Fail or Judge
-ends with failure.  A rejected Verify remains in the judgment history and
-cannot be retried until the observed frame changes.  Low action confidence
-or an exhausted catalog hands control to the chat agent.  Set
-~llm-test-planner-provider~ or ~LLM_TEST_PLANNER_PROVIDER_ELISP~ to use a
-different chat model for planning.  Invalid plans are rejected; if planning
-fails, the original decision catalog remains available.
+The planner requests JSON Schema output with an enum for operation kinds.
+The parser validates the plan and checks command names and key sequences against
+Emacs's native inventory. The planner reads mode documentation before planning.
+It cannot generate Lisp evaluation actions. The planner provider must advertise
+~json-response~. Set ~llm-test-planner-provider~ or
+~LLM_TEST_PLANNER_PROVIDER_ELISP~ to select a separate planning model.
 
-Use ~LLM_TEST_DEBUG=file~ to retain the generated instructions and catalog,
-every decision and confidence, executed actions, before/after frames, and
-verification judgments.  Each run prints its debug log path.
+Before execution, the decision provider audits assertion fidelity and coverage
+against the original YAML. A clear defect permits one initial plan revision;
+an invalid or rejected plan fails clearly. It does not silently switch to an
+unplanned agent.
+
+During execution, the decision provider sees the current frame, instructions,
+ordered operations, and the complete action and judgment history. It chooses
+the next operation, skips an explicitly optional response when its condition
+is absent, or requests chat assistance. After each milestone, it chooses among
+Verify, Fail, and unavailable evidence. A Verify is one judgment; it is not
+followed by a second, potentially contradictory boolean judgment. Once every
+planned assertion passes, the run succeeds. A Fail ends the run. Low confidence,
+unavailable evidence, execution errors, or the action limit can hand control to
+the chat agent, with all previous actions and judgments included.
+
+Frame observations include visible buffer bounds, planned key bindings in the
+selected buffer, and active modes, including explicitly planned global modes.
+These help distinguish incomplete observations from actual contradictions.
+
+Use ~LLM_TEST_DEBUG=file~ to retain the generated plan, audit, every decision
+and confidence, executed actions, frames, and verification judgments. Each run
+prints its debug log path. Set ~llm-log~ to ~t~ to inspect provider interactions
+in ~*llm log*~. The quality harness saves both kinds of log throughout each run.
 
 For command-line experiments, add ~(setq llm-test-plan-decision-actions t)~ to
 ~LLM_TEST_PROVIDER_ELISP~ while constructing the chat provider.  The decision
@@ -155,8 +170,9 @@ text and any input entered so far.
 The ~message~ field contains the current echo-area message, if any.  Messages
 often contain hints such as available keybindings or status updates.
 
-The agent can also use ~eval-elisp~ to query any programmatic state -- variable
-values, overlays, text properties, etc.
+The agent judges the supplied frame observations. Programmatic initialization
+belongs in ~:init-forms~, supplied before execution; runtime chat has no Lisp
+evaluation tool.
 
 * Debugging
 
@@ -274,3 +290,24 @@ The quality of the model you run affects how detailed you have to be in the inst
 Emacs workflows that involve very interactive elements are going to be difficult to test (but not impossible, hopefully).
 
 If you are doing agentic coding, I recommend writing these tests by hand.  They are essentially just prompts anyway, and agents often resort to instructing the agent to run elisp command, which isn't really in the spirit of testing in the way users are using emacs.
+
+* Quality experiments
+
+See [[file:quality-notes.md][quality-notes.md]] for hypotheses, measurements, failures, and lessons.
+The real-provider harness retains per-run agent traces, ~llm-log~ conversations,
+and independent postcondition results under ~quality/runs/~ (ignored by Git).
+The independent checks measure correctness; they never drive the agent.
+
+Create a private JSON credentials file outside the repository with ~openrouter~
+and ~typesafe~ keys, then run:
+
+#+begin_src sh
+python3 quality/run.py trial --model google/gemma-4-31b-it \
+  --credentials /path/to/private-credentials.json --llm-directory /path/to/llm
+#+end_src
+
+Use ~--repeats~ for repeated measurements, ~--case~ for a focused scenario,
+and ~--reasoning~ to compare thinking with the same model. Each scenario starts
+a fresh Emacs. The harness limits a run to 150 seconds, counts timeouts as
+failures, and cleans up its test daemon. Logs contain test text and provider
+responses: inspect them before sharing.

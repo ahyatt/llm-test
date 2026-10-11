@@ -3,14 +3,16 @@ setup: |
   Create a new empty buffer named "project-tasks" and enable org-mode.
 tests:
   - description: |
-      Type these headings, with a newline between them:
+      Type these headings at column zero, with exactly one newline
+      between them and no blank lines:
         * TODO Write report
         * TODO Review report
       Go to the first heading and mark it DONE with the ordinary Org TODO
       command. Verify that "Write report" is DONE, "Review report" is
       still TODO, and there are exactly two top-level headings.
   - description: |
-      Type the following outline, with a newline between lines:
+      Type this outline at column zero, with exactly one newline between
+      lines and no blank lines:
         * Project
         ** TODO First task
         ** TODO Second task
@@ -21,7 +23,8 @@ tests:
         ** TODO Second task
         *** TODO First task
   - description: |
-      Type the following list, with a newline between lines:
+      Type this list at column zero, with exactly one newline between
+      lines and no extra indentation:
         * Packing [0/2]
         - [ ] Passport
         - [ ] Tickets

@@ -1444,7 +1444,10 @@ An ambiguous audit is not proof of correctness; execution checks remain required
             "If a command might prompt, mark conditional responses optional "
             "and describe the condition. Other operations are optional=false. "
             "Toggle a mode only once. Literal input must include exactly the "
-            "requested newlines; add no trailing newline unless needed. Never "
+            "requested newlines; add no trailing newline unless needed. "
+            "Indentation used to present a text block in the specification is "
+            "not literal input unless explicitly requested; preserve the "
+            "target mode's syntax and explicitly required indentation. Never "
             "generate Elisp or eval commands. Inspect the frame, not internals. "
             "Lines ending with newline characters are hard breaks; visual wraps "
             "have no newline. A requested false assertion must remain false: "
@@ -1458,7 +1461,11 @@ An ambiguous audit is not proof of correctness; execution checks remain required
             "The frame includes key-bindings for planned keys. Verify mode "
             "effects through that routing or the resulting UI; do not add "
             "unobservable variable checks. Do not add exploratory operations "
-            "merely to verify visible text.")
+            "merely to verify visible text. The frame supplies visible-start/end "
+            "and point-min/max: matching bounds mean the accessible buffer is "
+            "fully visible. Lines include hard newline characters but no "
+            "newline for visual wraps. Use that evidence directly in checks; "
+            "do not navigate to prove facts already visible in the frame.")
            :response-format schema
            :temperature 0
            :max-tokens 4000))
@@ -2141,19 +2148,25 @@ so that Emacs remains responsive."
                 (while (and (< attempt 2)
                             (or (= attempt 0) problem))
                   (cl-incf attempt)
-                  (setq decision-plan
-                        (llm-test--plan-decision-actions
-                         (llm-test--planner-provider provider) group-setup
-                         (if problem
-                             (format "%s\n\nCorrect the previous plan defect: %s\nPrevious draft: %S"
-                                     (llm-test-spec-description test-spec)
-                                     problem decision-plan)
-                           (llm-test-spec-description test-spec))
-                         emacs-info))
-                  (setq problem
-                        (llm-test--audit-action-plan
-                         decision-provider group-setup
-                         (llm-test-spec-description test-spec) decision-plan)))
+                  (condition-case planning-error
+                      (progn
+                        (setq decision-plan
+                              (llm-test--plan-decision-actions
+                               (llm-test--planner-provider provider) group-setup
+                               (if problem
+                                   (format "%s\n\nCorrect the previous plan defect: %s\nPrevious draft: %S"
+                                           (llm-test-spec-description test-spec)
+                                           problem decision-plan)
+                                 (llm-test-spec-description test-spec))
+                               emacs-info))
+                        (setq problem
+                              (llm-test--audit-action-plan
+                               decision-provider group-setup
+                               (llm-test-spec-description test-spec)
+                               decision-plan)))
+                    (error
+                     (setq problem (error-message-string planning-error))
+                     (llm-test--log "[Initial plan defect] %s" problem))))
                 (when problem (error "Plan audit failed: %s" problem))))
             (setq final-result
                   (llm-test--run-decision-test
