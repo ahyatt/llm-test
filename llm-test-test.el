@@ -657,6 +657,15 @@ function concatenates them into a single string."
     (should (equal (alist-get "buffer" selected nil nil #'string=)
                    "B"))))
 
+(ert-deftest llm-test-chat-tools-exclude-elisp ()
+  "Neither direct chat nor fallback chat can request Lisp evaluation."
+  (let ((tools (llm-test--make-tools nil (list nil))))
+    (should-not (seq-find (lambda (tool)
+                           (equal (llm-tool-name tool) "eval-elisp"))
+                         tools))
+    (should (seq-find (lambda (tool)
+                       (equal (llm-tool-name tool) "run-command")) tools))))
+
 (ert-deftest llm-test-suggestions-accumulate ()
   "The suggest-improvement tool should accumulate suggestions."
   (let* ((suggestions (list nil))

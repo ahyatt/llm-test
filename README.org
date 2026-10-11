@@ -82,11 +82,12 @@ provider still comes from ~LLM_TEST_DECISION_PROVIDER_ELISP~.
 
 ** Available Tools
 
+Chat agents, including decision fallbacks, use only user actions. There is no
+~eval-elisp~ tool. Supply required programmatic setup in ~:init-forms~ when
+registering tests, before the agent runs.
+
 On each iteration the agent may call any of these tools:
 
-- *eval-elisp* -- Evaluate arbitrary Emacs Lisp in the test subprocess and
-  return the printed result.  Used for programmatic setup, state inspection, and
-  anything that doesn't require simulating user input.
 - *send-keys* -- Queue a key sequence (in Emacs ~kbd~ notation, e.g. ~C-x C-f~,
   ~M-x~, ~RET~) into the test Emacs as if typed by a user.  This is
   non-blocking: it schedules the keys via ~unread-command-events~ and returns

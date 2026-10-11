@@ -30,7 +30,7 @@ and demotion; checkbox statistics; and a deliberately false TODO assertion.
 
 | Experiment | Commit | Correct | Fallbacks | Median seconds | Decision calls |
 |---|---|---|---|---|---|
-| 0: current catalog agent | pending | pending | pending | pending | pending |
+| 0: current catalog agent | `534b814` | 3/6 | 3/6 | 16.6 | 99 total |
 
 ## Experiment 0: current catalog agent
 
@@ -38,6 +38,28 @@ Hypothesis: the current unrestricted catalog can handle simple editing, but
 intermediate assertions, repeated minibuffer inputs, and ambiguous verification
 will expose problems in involved interactions. Establish the unchanged baseline
 before modifying runtime behavior.
+
+Result: only the three positive Org edits finished correctly, and all three
+needed fallback chat. Visual wrapping was actually correct, but a duplicate
+boolean judgment gave the no-newline assertion 0.64 after a Verify choice at
+0.97 and led to failure. Ido skipped gamma creation and checked an intermediate
+alpha selection after switching to beta. The negative test failed without
+actually producing DONE. The Org TODO planner invented `C-u C-n` as a way to
+return to the first heading, then toggled the wrong task. Subtree and checkbox
+plans also stalled. Fallback repaired text but called Lisp repeatedly; TODO
+took 69.7 seconds. Traces: `quality/runs/baseline-real/`.
+
+## Experiment 1: user-action-only chat
+
+Hypothesis: removing the Lisp escape hatch prevents fallback from bypassing
+the interaction under test. It may reveal existing planning defects more
+clearly; no improvement in decision-only completion is expected yet.
+
+Removed the eval-elisp tool from chat entirely, including fallback. Explicit
+programmatic setup must be supplied before the run through `:init-forms`.
+Corrected the chat observation instructions: visible lines are display text,
+not necessarily the full buffer, and embedded newlines distinguish hard breaks
+from wrapping.
 
 ## Lessons
 

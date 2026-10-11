@@ -792,25 +792,6 @@ SUGGESTIONS is a list (mutated by reference) that accumulates
 improvement suggestions from the agent."
   (list
    (make-llm-tool
-    :function (lambda (callback code)
-                (let ((wrapped (format "(with-current-buffer (window-buffer (selected-window)) %s)" code)))
-                  (futur-bind
-                   (llm-test--eval-in-emacs-async emacs-info wrapped)
-                   (lambda (result)
-                     (funcall callback result)
-                     (futur-done nil))
-                   (lambda (err)
-                     (funcall callback
-                              (format "ERROR: %s" err))
-                     (futur-done nil)))))
-    :name "eval-elisp"
-    :async t
-    :description "Evaluate an Emacs Lisp expression in the test Emacs process and return the printed result.
-The expression is evaluated in the context of the currently selected window's buffer."
-    :args (list (list :name "code" :type 'string
-                      :description "The Emacs Lisp expression to evaluate, as a string.")))
-
-   (make-llm-tool
     :function (lambda (callback text)
                 (futur-bind
                  (llm-test--eval-in-emacs-async
@@ -1037,7 +1018,9 @@ looking at the Emacs frame would see.
 
 Important rules:
 - Always call exactly one of pass-test or fail-test before finishing.
-- Use eval-elisp for programmatic operations and state inspection.
+- Use only interactive commands, keys, and literal input. Programmatic setup \
+ must be supplied before the run through init-forms. Never evaluate Lisp through \
+ M-:, eval commands, ielm, or other indirect routes.
 - Use run-command to call an Emacs command by name (e.g. run-command \
 \"ekg-org-view\").  This is more reliable than typing \"M-x command-name RET\" \
 via send-keys and should be preferred when you know the command name.
@@ -1069,14 +1052,11 @@ stole focus, switch back to the buffer you need before continuing.
 Do not inspect keymaps, run describe-mode/describe-function, or open help \
 buffers unless the test explicitly asks for that or the instructed action has \
 already failed more than once.
-- The frame state is the authoritative, exact view of the buffer contents.  The \
-\"lines\" array contains the precise, complete text in the buffer with no \
-hidden characters, no missing whitespace, and no truncation — it is exactly \
-equivalent to what buffer-string would return.  Use it to verify buffer \
-contents, text, wrapping, and layout.  Do NOT call eval-elisp to re-read or \
-double-check buffer text that is already visible in the frame state.  Only use \
-eval-elisp to check things that are not represented in the frame state (e.g. \
-text properties, variable values, or buffer-local state).
+- The frame state reports visible text, including display properties and \
+ overlays. Off-screen or hidden text is not visible. A newline at the end of a \
+ lines entry is a buffer newline; adjacent entries without newlines are visual \
+ wrapping. Use this evidence to verify contents and layout. Do not infer hidden \
+ state. If an assertion needs unavailable evidence, report the limitation.
 - If an operation returns an error, try to understand why and report it \
 via fail-test.
 - Never try to mock or simulating anything that isn't working.  If you get a \
@@ -1085,10 +1065,7 @@ failure, let it fail without trying to work around it.
 over exploratory introspection.  After performing an action, check the frame \
 state that came back — if it already confirms the expected outcome, you MUST \
 call pass-test or fail-test immediately in the same turn without making any \
-additional tool calls.  The concatenation of all strings in the \"lines\" array \
-is equivalent to calling buffer-string — never call buffer-string, \
-buffer-substring, or similar functions to re-read text that is already in the \
-frame state.
+additional tool calls.
 - If you seem blocked after one or two reasonable recovery attempts, call \
 fail-test with the blocker instead of continuing to probe indefinitely.
 - Be thorough: verify the actual state, don't assume operations succeeded.
