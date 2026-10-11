@@ -439,3 +439,19 @@ plan if a mode explicitly named in setup appears in neither its operations nor
 its checks; request the existing bounded initial revision. Do not automatically
 execute omitted setup behind the model's back. Target all eleven cases correct
 in two fresh repetitions, no false passes, and near-zero chat fallback.
+
+## Experiment 23: planning provider latency routing
+
+Hypothesis: short structured plans are sensitive to time to first token.
+Compare OpenRouter latency routing with throughput routing on six mixed tasks
+(visual, Ido, subtree, metadata, query-replace, Fido TAB) using the same agent and
+Gemma 31B. Record routing in measurements; do not change the decision protocol.
+OpenRouter documents both options in its
+[provider routing guide](https://openrouter.ai/docs/guides/routing/provider-selection).
+Predict lower planning time without sacrificing correctness. One run per task
+is a routing pilot, not a controlled estimate of a universal speed advantage.
+
+The first `latency-routing` launch was an invalid configuration pilot: the CLI
+label recorded latency but a failed harness edit left the actual request at
+throughput. Preserve it separately and rerun as `latency-routing-fixed`; do not
+use the mislabeled pilot to estimate latency routing.

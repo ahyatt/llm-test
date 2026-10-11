@@ -136,6 +136,29 @@ function concatenates them into a single string."
         (should (= (length contexts) 4))
                (should (string-match-p "Verify.*Alpha visible" (car contexts)))))))
 
+(ert-deftest llm-test-stage-verification-choices-are-exclusive ()
+  "Simultaneously true assertions must not compete for selection confidence."
+  (let ((calls 0))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
+               (lambda (&rest _) "\"{}\""))
+              ((symbol-function 'llm-decide)
+               (lambda (_ questions _context)
+                 (let* ((choices (llm-question-choice-choices (car questions)))
+                        (name (intern (format "v%d" calls))))
+                   (should (= (length choices) 3))
+                   (should (assq name choices))
+                   (cl-incf calls)
+                   (list (cons 'action (make-llm-decision-choice
+                                        :choice name :confidence 0.95)))))))
+      (should (llm-test-result-passed-p
+               (llm-test--run-decision-test
+                nil nil "" ""
+                '(:instructions "Verify both"
+                  :stages ((:goal "Both facts"
+                            :actions ((verify "A" "Check A" nil)
+                                      (verify "B" "Check B" nil))))))))
+      (should (= calls 2)))))
+
 (ert-deftest llm-test-stage-skips-absent-prompt-responses ()
   "A conditional confirmation cannot become a newline in the main buffer."
   (let ((calls 0))
@@ -175,6 +198,17 @@ function concatenates them into a single string."
 	     nil nil "" "" '(:instructions "Inspect"
 					   :stages ((:goal "Inspect"
 							   :actions ((verify "Hidden fact" "Check" nil)))))))))
+
+(ert-deftest llm-test-planner-rejects-omitted-setup-mode ()
+  "Mentioning a different mode must not satisfy an explicit setup requirement."
+  (cl-letf (((symbol-function 'llm-capabilities)
+             (lambda (_) '(json-response)))
+            ((symbol-function 'llm-chat-async)
+             (lambda (_provider _prompt success _error)
+               (funcall success
+                        "{\"instructions\":\"Enable mode\",\"stages\":[{\"goal\":\"Mode active\",\"actions\":[{\"kind\":\"command\",\"value\":\"fido-mode\",\"description\":\"Enable Fido\",\"optional\":false}],\"checks\":[\"Fido active\"]}]}")
+               nil)))
+    (should-error (llm-test--plan-decision-actions nil "Enable ido-mode" ""))))
 
 (ert-deftest llm-test-action-plan-requires-schema-capability ()
   "Do not silently omit the schema for a provider without support."
@@ -811,6 +845,23 @@ function concatenates them into a single string."
                  (frame (json-parse-string state :object-type 'alist))
                  (window (aref (alist-get 'windows frame) 0)))
             (should (alist-get 'display-transformed window))))
+      (llm-test--stop-emacs info))))
+
+(ert-deftest llm-test-frame-distinguishes-timed-input-polling ()
+  "Anonymous timed polling cannot present a stale message as a key question."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (progn
+          (llm-test--eval-in-emacs
+           info "(run-at-time 0 nil (lambda ()
+                   (message \"Old status\") (read-event nil nil 0.5)))")
+          (sit-for 0.1)
+          (let* ((state (read (llm-test--eval-in-emacs
+                              info llm-test--frame-state-elisp)))
+                 (frame (json-parse-string state :object-type 'alist
+                                          :null-object nil)))
+            (should-not (alist-get 'input-request frame))
+            (should (= (alist-get 'pending-display frame) 0.5))))
       (llm-test--stop-emacs info))))
 
 (ert-deftest llm-test-frame-observes-single-key-prompt ()

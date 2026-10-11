@@ -1702,7 +1702,7 @@ EMACS-INFO supplies native command help and validation inventories."
                    (lambda (action)
                      (and (memq (car action) '(command minibuffer-input verify))
                           (string-match-p
-                           (regexp-quote (symbol-name mode))
+                           (regexp-opt (list (symbol-name mode)) 'symbols)
                            (format "%s" (cadr action))))) actions)
             (error "Plan omits setup mode %s; include its requested operation and an observable check"
                    mode))))

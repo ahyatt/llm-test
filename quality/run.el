@@ -157,8 +157,10 @@
                                              "google/gemma-4-26b-a4b-it")
                              :default-chat-non-standard-params
                              (append
-                              '(("provider" . ((require_parameters . t)
-                                               (sort . "throughput"))))
+                              `(("provider" . ((require_parameters . t)
+                                               (sort . ,(or
+                                                         (getenv "LLM_TEST_QUALITY_ROUTING")
+                                                         "throughput")))))
                               (when (getenv "LLM_TEST_QUALITY_REASONING")
                                 '(("reasoning" . ((effort . "low"))))))))
        (llm-test-planner-provider llm-test-provider)

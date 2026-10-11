@@ -22,6 +22,8 @@ parser.add_argument("label")
 parser.add_argument("--repeats", type=int, default=1)
 parser.add_argument("--case", type=int, action="append", help="Case number, 1..11")
 parser.add_argument("--reasoning", action="store_true")
+parser.add_argument("--routing", choices=["throughput", "latency"],
+                    default="throughput")
 parser.add_argument("--model", default="google/gemma-4-26b-a4b-it")
 parser.add_argument("--credentials", required=True, type=Path)
 parser.add_argument("--llm-directory", required=True, type=Path)
@@ -54,6 +56,7 @@ for repeat in range(1, args.repeats + 1):
         env = os.environ.copy()
         env.update(LLM_TEST_QUALITY_CREDENTIALS=str(args.credentials.resolve()),
                    LLM_TEST_QUALITY_MODEL=args.model,
+                   LLM_TEST_QUALITY_ROUTING=args.routing,
                    LLM_TEST_QUALITY_SCENARIO=str(snapshot / "testscripts" / filename),
                    LLM_TEST_QUALITY_INDEX=str(index),
                    LLM_TEST_QUALITY_PROCESS=str(prefix) + ".process.json",
@@ -84,7 +87,7 @@ for repeat in range(1, args.repeats + 1):
         }
         record.update(repeat=repeat, case=number, scenario=filename,
                       revision=revision, source_hash=source_hash,
-                      model=args.model, reasoning=args.reasoning,
+                      model=args.model, reasoning=args.reasoning, routing=args.routing,
                       emacs_version=emacs_version)
         logs = re.findall(r"^llm-test debug log: (.*)$", trace, re.MULTILINE)
         if logs:
