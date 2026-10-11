@@ -236,6 +236,7 @@ The YAML should contain a single group document with keys:
 (defvar llm-test--observed-keys nil)
 (defvar llm-test--observed-modes nil)
 (defvar llm-test--input-request nil)
+(defvar llm-test--pending-display nil)
 (defvar llm-test--last-message nil)
 
 (defun llm-test--observe-message (&rest args)
@@ -244,10 +245,13 @@ The YAML should contain a single group document with keys:
 (advice-add 'message :after #'llm-test--observe-message)
 
 (defun llm-test--observe-read-event (fn &rest args)
-  (let ((llm-test--input-request
-         (list :kind \"key\" :prompt (or (car args) (current-message)
-                                            llm-test--last-message))))
-    (apply fn args)))
+  (if (and (nth 2 args) (not (car args)))
+      (let ((llm-test--pending-display (nth 2 args)))
+        (apply fn args))
+    (let ((llm-test--input-request
+           (list :kind \"key\" :prompt (or (car args) (current-message)
+                                              llm-test--last-message))))
+      (apply fn args))))
 (advice-add 'read-event :around #'llm-test--observe-read-event)
 
 (defun llm-test--paste-minibuffer-text (text)
@@ -480,6 +484,7 @@ The YAML should contain a single group document with keys:
                    :buffer (buffer-name (window-buffer (selected-window))))
              :windows windows
              :input-request llm-test--input-request
+             :pending-display llm-test--pending-display
              :key-bindings
              (let ((bindings (make-hash-table :test 'equal)))
                (dolist (key (unless llm-test--input-request
@@ -1230,7 +1235,7 @@ suggest-improvement to record it.  This is independent of pass/fail."
 (defun llm-test--decision-literals (instructions)
   "Return distinct quoted literal strings from INSTRUCTIONS."
   (let ((start 0) (values nil))
-    (while (string-match "\\\"\\([^\\\"\n]+\\)\\\"" instructions start)
+    (while (string-match "\"\\([^\"\n]+\\)\"" instructions start)
       (let ((value (match-string 1 instructions)))
         (when (and (< (length value) 200)
                    (not (member value values)))
@@ -1313,7 +1318,8 @@ When PLAN is non-nil, use its proposed input instead of sample input."
 
 (defun llm-test--parse-action-plan (response &optional _setup preserve-actions)
   "Validate RESPONSE as instructions and a bounded user action catalog.
-SETUP is reserved for compatibility.  PRESERVE-ACTIONS keeps repeated operations."
+SETUP is reserved for compatibility.
+PRESERVE-ACTIONS keeps repeated operations."
   (setq response (string-trim response))
   (when (string-match "\\`\x60\x60\x60\\(?:json\\)?[[:space:]]*\\(\\(?:.\\|\n\\)*?\\)[[:space:]]*\x60\x60\x60\\'"
                       response)
@@ -1687,6 +1693,19 @@ EMACS-INFO supplies native command help and validation inventories."
                              (plist-get reference :commands))
                (error "Planned command is absent from native bindings: %s"
                       (cadr action)))))))
+      (let ((actions (if (plist-get plan :stages)
+                         (cl-loop for stage in (plist-get plan :stages)
+                                  append (plist-get stage :actions))
+                       (plist-get plan :actions))))
+        (dolist (mode (llm-test--decision-named-commands setup))
+          (unless (seq-some
+                   (lambda (action)
+                     (and (memq (car action) '(command minibuffer-input verify))
+                          (string-match-p
+                           (regexp-quote (symbol-name mode))
+                           (format "%s" (cadr action))))) actions)
+            (error "Plan omits setup mode %s; include its requested operation and an observable check"
+                   mode))))
       (llm-test--log "[Plan instructions] %s" (plist-get plan :instructions))
       (llm-test--log "[Action plan] %S" plan)
       (when reference
@@ -1752,7 +1771,7 @@ EMACS-INFO supplies native command help and validation inventories."
 
 (defun llm-test--run-legacy-decision-test (provider emacs-info setup test
                                            &optional plan)
-  "Try to execute SETUP and TEST using decision PROVIDER.
+  "Try SETUP and TEST using PROVIDER in EMACS-INFO.
 Return a test result on a confident verdict, or nil to use chat."
   (let ((instructions (format "Setup instructions:\n%s\n\nTest to execute:\n%s"
                               setup test))
@@ -1897,7 +1916,7 @@ Return a test result on a confident verdict, or nil to use chat."
     result))
 
 (defun llm-test--run-catalog-decision-test (provider emacs-info setup test &optional plan)
-  "Execute PLAN through PROVIDER, retaining every action and judgment."
+  "Execute PLAN through PROVIDER in EMACS-INFO for SETUP and TEST."
   (if (not plan)
       (llm-test--run-legacy-decision-test provider emacs-info setup test)
     (let* ((actions (plist-get plan :actions))
@@ -2071,7 +2090,9 @@ point-line-text the visible text at point. The active \
 minibuffer reports its prompt, literal input, and rendered display (including \
 inline completion candidates). An input-request describes a \
 single-key prompt, such as a confirmation, even without an active minibuffer. \
-Its prompt is the echo-area text while the command waits for a key. While \
+Its prompt is the echo-area text while the command waits for a key. \
+Pending-display means an anonymous timed input poll or idle display computation; \
+it is not a key question or proof that missing UI content is contradicted. While \
 input-request is present, keys go directly to that reader; normal command-map \
 bindings do not describe its answer keys, so key-bindings is empty. Older observations in the \
 history do not describe the current frame. Verify only facts with evidence; \
@@ -2086,6 +2107,20 @@ properties or folding may hide characters; do not infer their underlying text. \
 Highlights describe visible overlay faces and their text, including selections \
 or transient matches."
   "General interpretation of decision observations.")
+
+(defun llm-test--decision-frame (emacs-info)
+  "Read a current frame from EMACS-INFO after bounded UI settling."
+  (let* ((state (read (llm-test--eval-in-emacs
+                       emacs-info llm-test--frame-state-elisp)))
+         (frame (json-parse-string state :object-type 'alist
+                                  :null-object nil))
+         (pending (alist-get 'pending-display frame)))
+    (when (and (numberp pending) (> pending 0))
+      (llm-test--log "[Observation settling] Timed input poll: %.2fs" pending)
+      (sit-for (min 0.5 (+ pending 0.05)))
+      (setq state (read (llm-test--eval-in-emacs
+                         emacs-info llm-test--frame-state-elisp))))
+    state))
 
 (defun llm-test--run-stage-decision-test
     (provider emacs-info setup test plan)
@@ -2118,8 +2153,7 @@ or transient matches."
                                  collect (intern name)))))))
     (while (and running (< step llm-test-decision-max-actions))
       (cl-incf step)
-      (let* ((state (read (llm-test--eval-in-emacs
-                           emacs-info llm-test--frame-state-elisp)))
+      (let* ((state (llm-test--decision-frame emacs-info))
              (frame (json-parse-string state :object-type 'alist
                                        :false-object nil :null-object nil))
              (active (alist-get 'active (alist-get 'minibuffer frame)))
@@ -2253,7 +2287,8 @@ or transient matches."
     result))
 
 (defun llm-test--run-decision-test (provider emacs-info setup test &optional plan)
-  "Execute a milestone PLAN or the original decision catalog."
+  "Execute PLAN or a native catalog through PROVIDER in EMACS-INFO.
+SETUP and TEST supply the original specification."
   (if (plist-get plan :stages)
       (llm-test--run-stage-decision-test provider emacs-info setup test plan)
     (llm-test--run-catalog-decision-test provider emacs-info setup test plan)))

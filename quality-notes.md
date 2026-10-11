@@ -8,14 +8,16 @@ postcondition. A correct negative run requires an agent failure after the
 requested action actually completes. We also count planner/chat calls and
 decision calls. A fast false pass is a failure.
 
-Target: all six varied tasks correct, no false passes, at most 5% chat fallbacks,
+Target: all varied tasks correct (initially six, expanded to eleven), no false passes, at most 5% chat fallbacks,
 and a median under 20 seconds including the initial Gemma plan. Confirm promising
 changes with repeated runs; this is a local sample, not a reliability guarantee.
 
 ## Method
 
-Each run starts a fresh Emacs daemon. Gemma 4 26B A4B plans; TypeSafe `jev-latest`
-chooses actions. `quality/run.el` runs the actual YAML agent and checks independent
+Each run starts a fresh Emacs daemon and generates a fresh plan; no plan cache
+or scripted provider is used. The baseline planner is Gemma 4 26B A4B; the final
+planner is Gemma 4 31B without thinking, with temperature zero. TypeSafe
+`jev-latest` chooses actions. Confirmation runs use GNU Emacs 29.4. `quality/run.el` runs the actual YAML agent and checks independent
 postconditions afterward. These checks are never shown to the models and never
 drive their actions. Both agent traces and `llm-log` conversations are retained.
 Credentials are staged outside the repository and are excluded from logs.
@@ -24,16 +26,49 @@ the current development model table again lacks the specific Gemma entry.
 
 Tasks: visual wrapping without newlines; Ido buffer creation and two partial-name
 switches; Org TODO transition preserving another task; Org subtree reordering
-and demotion; checkbox statistics; and a deliberately false TODO assertion.
+and demotion; checkbox statistics; and a deliberately false TODO assertion. The expanded set also covers Org tags
+and deadlines, query-replace, two Fido completion workflows, and undo.
 
 ## Results
 
-| Experiment | Commit | Correct | Fallbacks | Median seconds | Decision calls |
-|---|---|---|---|---|---|
-| 0: current catalog agent | `534b814` | 3/6 | 3/6 | 16.6 | 99 total |
-| 1: user-action-only chat (three Org positives) | `c4f8483` | 0/3 | 2/3 | 150 (timeout cap) | incomplete |
-| 2: ordered milestones, one verification decision | `9b5e8a5` | 2/6 | 5/6 | 34.1 | incomplete (timeouts) |
-| 3: distinct operations/checks | `6d96b60` | 2/6 | 5/6 | 24.0 | incomplete (timeout) |
+| Experiment / run label | Commit | Correct | Runs with chat fallback | Median seconds |
+|---|---|---:|---:|---:|
+| 0: baseline-real | `534b814` | 3/6 | 3/6 | 16.6 |
+| 1: user-actions-only | `c4f8483` | 0/3 | 2/3 | 150.0 |
+| 2: milestones-goals | `9b5e8a5` | 2/6 | 5/6 | 34.1 |
+| 3: distinct-checks | `6d96b60` | 2/6 | 5/6 | 23.9 |
+| 4: audited | `a7904e5` | 0/3 | 0/3 | 11.2 |
+| 5: reasoning-real | `e678298` | 1/3 | 0/3 | 45.2 |
+| 6: low-reasoning | `be0f8ee` | 1/6 | 2/6 | 45.2 |
+| 7: gemma31 | `d002c8b` | 1/3 | 1/3 | 19.3 |
+| 8: native-keys | `efcfa12` | 3/6 | 1/6 | 25.3 |
+| 9: simple-schema | `770416f` | 2/6 | 4/6 | 28.5 |
+| 10: stable-milestones | `770416f` | 2/6 | 0/6 | 15.6 |
+| 11: literal-text | `37d0163` | 5/6 | 1/6 | 13.9 |
+| 12: broader | `abd4b58` | 0/2 | 1/2 | 37.3 |
+| 13: rich-help-thinking | `808b255` | 1/3 | 0/3 | 66.7 |
+| 14: relevant-help | `3920d5f` | 4/8 | 1/8 | 12.8 |
+| 15: typed-context-fixed | `47d854a` | 4/8 | 4/8 | 10.4 |
+| 16: current-evidence | `f64ff50` | 6/8 | 3/8 | 12.0 |
+| 17: behavior-audit | `c69cf72` | 2/3 | 2/3 | 14.8 |
+| 18: literal-paste | `5b2cd29` | 4/4 | 1/4 | 10.3 |
+| 19: visible-highlights | `eaafbdf` | 1/1 | 0/1 | 9.5 |
+| 20: confirmation | `056d857` | 22/22 | 6/22 | 11.8 |
+| 21: exclusive-checks | `ffd6cf1` | 19/19 | 0/19 | 11.9 |
+
+Timeouts count as incorrect. For timeout records without API counters, fallback
+presence is recovered from the retained chat-call trace. Experiment 7's Ido
+oracle incorrectly rejected a truthy buffer value; experiment 8's checklist
+oracle was sensitive to harmless indentation. Keep these original measurements
+visible rather than silently relabeling them. Integration pilots `milestones`,
+`reasoning`, and `typed-context` are invalid implementation/configuration runs,
+excluded from the quality table and preserved in the log archive.
+
+The commit column identifies the implementation experiment. Early runs sometimes
+used a working draft; their exact source snapshots and hashes are preserved.
+[[quality/measurements.json](quality/measurements.json)] contains portable per-run
+metrics and source hashes. Later confirmation runs also snapshot the harness and
+YAML, and record the actual model and Emacs version.
 
 ## Experiment 0: current catalog agent
 
@@ -170,9 +205,6 @@ the same generic runtime. Observe all planned mode commands through their native
 mode variables, rather than assuming `minor-mode-list` covers global modes.
 Record actual response provider and token usage in debug traces.
 
-## Lessons
-
-Pending measurements.
 
 ## Experiment 8: native keyboard schema and complete visible bounds
 
@@ -353,7 +385,7 @@ line text to the viewport. Target query-replace without chat and preserve other
 workflows.
 
 Experiment 19 result: query-replace completed correctly without chat fallback at
-11.1 seconds, including both minibuffer replies, the visible first-match check,
+9.5 seconds, including both minibuffer replies, the visible first-match check,
 and ! at the single-key prompt. Traces: `quality/runs/visible-highlights/`.
 
 ## Experiment 20: Fido, undo, and repeated confirmation
@@ -381,3 +413,29 @@ Ask the planner to retain original assertion wording and avoid unrequested
 arithmetic checks. The confirmation run so far is correct on every completed
 case, but its fallback rate is above target; these changes address the observed
 causes, not the numerical threshold.
+
+
+Experiment 20 result: 22/22 correct, 6/22 chat fallbacks, median 11.8 seconds.
+All eleven workflows were independently checked twice. The remaining fallbacks
+came from the visual plan's additional ambiguous assertion, competing true
+checkbox assertions, and missing visible Fido completion candidates. No false
+pass was counted as correct. Traces: `quality/runs/confirmation/`.
+
+Experiment 21 result: 20/22 correct, no chat fallbacks, median 11.9 seconds.
+All first-round cases passed. Second-round Fido observed the completion delay
+before candidates were rendered; anonymous timed read-event polling was
+incorrectly labeled as a key question with a stale mode-enabled message. Undo
+reached the empty-buffer goal but omitted the requested text-mode setup; its
+agent pass was correctly rejected by the independent oracle. Preserve both
+failures. Traces: `quality/runs/exclusive-checks/`.
+
+## Experiment 22: UI settling and explicit setup-symbol coverage
+
+Hypothesis: anonymous timed read-event calls are input polling/display work,
+not user-facing confirmation prompts. Mark their pending delay separately and
+allow at most 0.5 seconds of settling before the decision snapshot. This addresses
+asynchronous display readiness without a Fido-specific branch. Reject an initial
+plan if a mode explicitly named in setup appears in neither its operations nor
+its checks; request the existing bounded initial revision. Do not automatically
+execute omitted setup behind the model's back. Target all eleven cases correct
+in two fresh repetitions, no false passes, and near-zero chat fallback.
