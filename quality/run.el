@@ -31,6 +31,15 @@
 (advice-add 'llm-chat-async :around #'llm-test-quality-count-chat)
 (advice-add 'llm-decide :around #'llm-test-quality-count-decision)
 
+(defun llm-test-quality-save-llm-log (&rest _)
+  "Save conversations as they arrive, including runs that time out."
+  (when-let* ((log (get-buffer "*llm log*"))
+              (file (getenv "LLM_TEST_QUALITY_LLM_LOG")))
+    (with-current-buffer log
+      (write-region (point-min) (point-max) file nil 'silent))))
+
+(advice-add 'llm--log :after #'llm-test-quality-save-llm-log)
+
 (defun llm-test-quality-oracle (name index info)
   "Independently check scenario NAME at INDEX in subprocess INFO."
   (let ((code
@@ -89,6 +98,10 @@
        (info (llm-test--start-emacs))
        (start (float-time))
        (record nil))
+  (with-temp-file (getenv "LLM_TEST_QUALITY_PROCESS")
+    (insert (json-encode
+             (list :server_name (plist-get info :server-name)
+                   :socket_dir (plist-get info :socket-dir)))))
   (unwind-protect
       (condition-case err
           (let* ((result (llm-test--run-test

@@ -177,12 +177,12 @@ Explicit PROVIDER takes precedence."
 ;;; Data Structures
 
 (cl-defstruct llm-test-spec
-  "A single test specification."
-  description expected-failure)
+	      "A single test specification."
+	      description expected-failure)
 
 (cl-defstruct llm-test-group
-  "A group of tests with shared setup."
-  name setup tests)
+	      "A group of tests with shared setup."
+	      name setup tests)
 
 ;;; YAML Parsing
 
@@ -423,55 +423,55 @@ Returns a JSON object with `windows' (array of window objects each
 having buffer, mode, selected, point, lines) and `minibuffer'
 \(object with active, and optionally prompt and input).")
 (cl-defun llm-test--start-emacs (&key extra-load-path init-forms)
-  "Start a fresh Emacs process for testing.
+	  "Start a fresh Emacs process for testing.
 EXTRA-LOAD-PATH is a list of directories to add to the subprocess
 `load-path'.
 
 INIT-FORMS is a list of elisp forms to evaluate at startup.  Returns a
 plist with :process, :server-name, :socket-dir, and :init-file."
-  (let* ((server-name (format "llm-test-%d-%d"
-                              (emacs-pid)
-                              (cl-incf llm-test--server-name-counter)))
-         (socket-dir (make-temp-file "llm-test-socket-" t))
-         (init-file (make-temp-file "llm-test-init-" nil ".el"))
-         (_ (with-temp-file init-file
-              (insert (format "(setq server-socket-dir %S server-name %S)\n"
-                              socket-dir server-name))
-              ;; Disable native compilation to avoid noise in tests.
-              (insert "(setq native-comp-deferred-compilation nil)\n")
-              (insert llm-test--frame-state-helper-elisp "\n")
-              (dolist (dir extra-load-path)
-                (insert (format "(add-to-list 'load-path %S)\n" dir)))
-              (dolist (form init-forms)
-                (insert (format "%S\n" form)))))
-         (process (start-process
-                   (format "llm-test-emacs-%s" server-name)
-                   (format " *llm-test-emacs-%s*" server-name)
-                   llm-test-emacs-executable
-                   "-Q"
-                   "-l" init-file
-                   (format "--daemon=%s" server-name))))
-    ;; Wait for the daemon to be ready by polling for the socket file.
-    (let ((deadline (+ (float-time) llm-test-timeout))
-          (socket-file (expand-file-name server-name socket-dir)))
-      (while (and (< (float-time) deadline)
-                  (not (file-exists-p socket-file)))
-        (sit-for 0.1))
-      (unless (file-exists-p socket-file)
-        (when (process-live-p process)
-          (kill-process process))
-        (error "Timed out waiting for test Emacs daemon to start")))
-    ;; Set the frame dimensions so that window-based visibility queries
-    ;; return meaningful results in the daemon.
-    (let ((frame-info (list :process process
-                            :server-name server-name
-                            :socket-dir socket-dir
-                            :init-file init-file)))
-      (llm-test--eval-in-emacs
-       frame-info
-       (format "(set-frame-size (selected-frame) %d %d)"
-               llm-test-frame-width llm-test-frame-height))
-      frame-info)))
+	  (let* ((server-name (format "llm-test-%d-%d"
+				      (emacs-pid)
+				      (cl-incf llm-test--server-name-counter)))
+		 (socket-dir (make-temp-file "llm-test-socket-" t))
+		 (init-file (make-temp-file "llm-test-init-" nil ".el"))
+		 (_ (with-temp-file init-file
+		      (insert (format "(setq server-socket-dir %S server-name %S)\n"
+				      socket-dir server-name))
+		      ;; Disable native compilation to avoid noise in tests.
+		      (insert "(setq native-comp-deferred-compilation nil)\n")
+		      (insert llm-test--frame-state-helper-elisp "\n")
+		      (dolist (dir extra-load-path)
+			(insert (format "(add-to-list 'load-path %S)\n" dir)))
+		      (dolist (form init-forms)
+			(insert (format "%S\n" form)))))
+		 (process (start-process
+			   (format "llm-test-emacs-%s" server-name)
+			   (format " *llm-test-emacs-%s*" server-name)
+			   llm-test-emacs-executable
+			   "-Q"
+			   "-l" init-file
+			   (format "--daemon=%s" server-name))))
+	    ;; Wait for the daemon to be ready by polling for the socket file.
+	    (let ((deadline (+ (float-time) llm-test-timeout))
+		  (socket-file (expand-file-name server-name socket-dir)))
+	      (while (and (< (float-time) deadline)
+			  (not (file-exists-p socket-file)))
+		(sit-for 0.1))
+	      (unless (file-exists-p socket-file)
+		(when (process-live-p process)
+		  (kill-process process))
+		(error "Timed out waiting for test Emacs daemon to start")))
+	    ;; Set the frame dimensions so that window-based visibility queries
+	    ;; return meaningful results in the daemon.
+	    (let ((frame-info (list :process process
+				    :server-name server-name
+				    :socket-dir socket-dir
+				    :init-file init-file)))
+	      (llm-test--eval-in-emacs
+	       frame-info
+	       (format "(set-frame-size (selected-frame) %d %d)"
+		       llm-test-frame-width llm-test-frame-height))
+	      frame-info)))
 
 (defun llm-test--wrap-eval-with-tempfile (sexp tempfile)
   "Return elisp that evaluate SEXP and writes the printed result to TEMPFILE.
@@ -571,29 +571,29 @@ Uses the same temp-file side channel as `llm-test--eval-in-emacs'."
                     (ignore-errors (delete-file tempfile))
                     (when (buffer-live-p buf) (kill-buffer buf)))))
     (futur-let*
-        ((exit-code <- (futur-process-call
-                        "emacsclient" nil buf nil
-                        (format "--socket-name=%s"
-                                (expand-file-name server-name socket-dir))
-                        "--eval" wrapped)))
-      (let ((stdout (when (buffer-live-p buf)
-                      (with-current-buffer buf
-                        (string-trim (buffer-string))))))
-        (cond
-         ((/= exit-code 0)
-          (funcall cleanup)
-          (futur-failed
-           (list 'error
-                 (format "Emacsclient eval failed (exit %d): %s"
-                         exit-code (or stdout "")))))
-         (t
-          (condition-case err
-              (let ((result (llm-test--read-eval-tempfile tempfile)))
-                (funcall cleanup)
-                (futur-done result))
-            (error
-             (funcall cleanup)
-             (futur-failed (list 'error (error-message-string err)))))))))))
+     ((exit-code <- (futur-process-call
+                     "emacsclient" nil buf nil
+                     (format "--socket-name=%s"
+                             (expand-file-name server-name socket-dir))
+                     "--eval" wrapped)))
+     (let ((stdout (when (buffer-live-p buf)
+                     (with-current-buffer buf
+                       (string-trim (buffer-string))))))
+       (cond
+        ((/= exit-code 0)
+         (funcall cleanup)
+         (futur-failed
+          (list 'error
+                (format "Emacsclient eval failed (exit %d): %s"
+                        exit-code (or stdout "")))))
+        (t
+         (condition-case err
+             (let ((result (llm-test--read-eval-tempfile tempfile)))
+               (funcall cleanup)
+               (futur-done result))
+           (error
+            (funcall cleanup)
+            (futur-failed (list 'error (error-message-string err)))))))))))
 
 (defun llm-test--stop-emacs (emacs-info)
   "Stop the test Emacs process described by EMACS-INFO."
@@ -1075,8 +1075,8 @@ suggest-improvement to record it.  This is independent of pass/fail."
   "System prompt for the LLM test agent.")
 
 (cl-defstruct llm-test-result
-  "The result of running a single test."
-  passed-p reason suggestions)
+	      "The result of running a single test."
+	      passed-p reason suggestions)
 
 (defun llm-test--decision-key-actions (emacs-info)
   "Return bound key actions in the selected buffer of EMACS-INFO."
@@ -1208,69 +1208,84 @@ When PLAN is non-nil, use its proposed input instead of sample input."
         (push action actions)))
     (nreverse actions)))
 
-(defun llm-test--parse-action-plan (response &optional _setup)
+(defun llm-test--parse-action-plan (response &optional _setup preserve-actions)
   "Validate RESPONSE as instructions and a bounded user action catalog."
   (setq response (string-trim response))
   (when (string-match "\\`\x60\x60\x60\\(?:json\\)?[[:space:]]*\\(\\(?:.\\|\n\\)*?\\)[[:space:]]*\x60\x60\x60\\'"
                       response)
     (setq response (match-string 1 response)))
   (let* ((object (json-parse-string response :object-type 'alist
-                                  :array-type 'list))
+                                    :array-type 'list :false-object nil))
          (instructions (alist-get "instructions" object nil nil #'string=))
          (items (alist-get "actions" object nil nil #'string=))
          actions)
-    (unless (and (stringp instructions) (< 0 (length instructions) 8001)
-                 (listp items) (< 0 (length items) 25))
-      (error "Plan requires instructions and 1 to 24 actions"))
-    (dolist (item items)
-      (let ((kind (alist-get "kind" item nil nil #'string=))
-            (value (alist-get "value" item nil nil #'string=))
-            (description (alist-get "description" item nil nil #'string=)))
-        ;; Some planners express a command and its minibuffer argument
-        ;; using the command name as the kind.  Expand it into user actions.
-        (when (and (stringp kind) (commandp (intern-soft kind))
-                   (not (member kind '("eval-expression" "eval-region"
-                                       "eval-buffer" "ielm")))
-                   (stringp value) (< 0 (length value) 4001))
-          (push (list 'command (intern kind) (format "Execute %s" kind)) actions)
-          (push (list 'minibuffer-input value (format "Enter %s" value)) actions)
-          (setq kind "key" value "RET" description "Confirm minibuffer input"))
-        (unless (and (member kind '("key" "buffer-input" "minibuffer-input"
-                                   "command" "verify" "fail" "judge"))
-                     (stringp value) (< 0 (length value) 4001)
-                     (stringp description) (< 0 (length description) 501)
-                     (or (not (equal kind "command"))
-                         (and (string-match-p "\\`[[:alnum:]-]+\\'" value)
-                              (not (member value '("eval-expression" "eval-region"
-                                                   "eval-buffer" "ielm")))))
-                     (or (not (equal kind "key"))
-                         (condition-case nil (kbd value) (error nil))))
-          (error "Invalid planned action: %S" item))
-        (push (list (intern kind)
-                    (if (equal kind "command") (intern value) value)
-                    description) actions)))
-    (unless (seq-some (lambda (a) (eq (car a) 'verify)) actions)
-      (error "Plan must contain at least one Verify assertion"))
-    (list :instructions instructions :actions (delete-dups (nreverse actions)))))
+    (if (alist-get "stages" object nil nil #'string=)
+        (llm-test--parse-stage-plan object)
+      (progn
+	(unless (and (stringp instructions) (< 0 (length instructions) 8001)
+                     (listp items) (< 0 (length items) 25))
+	  (error "Plan requires instructions and 1 to 24 actions"))
+	(dolist (item items)
+	  (let ((kind (alist-get "kind" item nil nil #'string=))
+		(value (alist-get "value" item nil nil #'string=))
+		(description (alist-get "description" item nil nil #'string=)))
+            ;; Some planners express a command and its minibuffer argument
+            ;; using the command name as the kind.  Expand it into user actions.
+            (when (and (stringp kind) (commandp (intern-soft kind))
+                       (not (member kind '("eval-expression" "eval-region"
+					   "eval-buffer" "ielm")))
+                       (stringp value) (< 0 (length value) 4001))
+              (push (list 'command (intern kind) (format "Execute %s" kind)) actions)
+              (push (list 'minibuffer-input value (format "Enter %s" value)) actions)
+              (setq kind "key" value "RET" description "Confirm minibuffer input"))
+            (unless (and (member kind '("key" "buffer-input" "minibuffer-input"
+					"command" "verify" "fail" "judge"))
+			 (stringp value) (< 0 (length value) 4001)
+			 (stringp description) (< 0 (length description) 501)
+			 (or (not (equal kind "command"))
+                             (and (string-match-p "\\`[[:alnum:]-]+\\'" value)
+				  (not (member value '("eval-expression" "eval-region"
+                                                       "eval-buffer" "ielm")))))
+			 (or (not (equal kind "key"))
+                             (condition-case nil (kbd value) (error nil))))
+              (error "Invalid planned action: %S" item))
+            (push (list (intern kind)
+			(if (equal kind "command") (intern value) value)
+			description) actions)))
+	(unless (seq-some (lambda (a) (eq (car a) 'verify)) actions)
+	  (error "Plan must contain at least one Verify assertion"))
+	(list :instructions instructions :actions
+              (if preserve-actions (nreverse actions)
+		(delete-dups (nreverse actions))))))))
 
 (defconst llm-test--action-plan-response-schema
   '(:type "object"
-    :properties
-    (:instructions (:type "string")
-     :actions
-     (:type "array"
-      :items
-      (:type "object"
-       :properties
-       (:kind (:type "string"
-               :enum ["key" "buffer-input" "minibuffer-input"
-                      "command" "verify" "fail" "judge"])
-        :value (:type "string")
-        :description (:type "string"))
-       :required ["kind" "value" "description"]
-       :additionalProperties :false)))
-    :required ["instructions" "actions"])
-  "JSON schema for the planner's instructions and action catalog.")
+	  :properties
+	  (:instructions (:type "string")
+			 :stages
+			 (:type "array"
+				:items
+				(:type "object"
+				       :properties
+				       (:goal (:type "string")
+					      :actions
+					      (:type "array"
+						     :items
+						     (:type "object"
+							    :properties
+							    (:kind (:type "string"
+									  :enum ["key" "buffer-input" "minibuffer-input"
+										 "command" "verify" "fail" "judge"])
+								   :value (:type "string")
+								   :description (:type "string")
+								   :optional (:type "boolean"))
+							    :required ["kind" "value" "description" "optional"]
+							    :additionalProperties :false)))
+				       :required ["goal" "actions"]
+				       :additionalProperties :false)))
+	  :required ["instructions" "stages"]
+	  :additionalProperties :false)
+  "JSON schema for ordered milestones and their user action catalogs.")
 
 (defun llm-test--plan-decision-actions (provider setup test)
   "Ask PROVIDER once for actions covering SETUP and TEST."
@@ -1282,30 +1297,38 @@ When PLAN is non-nil, use its proposed input instead of sample input."
            (format "Setup:\n%s\n\nTest:\n%s" setup test)
            :context
            (concat
-            "Plan this Emacs test as a finite catalog of user actions. "
-            "Return only JSON with instructions (string) and actions (array). "
-            "Instructions must derive from the YAML and explain action order, "
-            "setup requirements, and when each assertion can be verified. "
-            "Each action has kind, value, description strings. Allowed kinds: "
-            "command (interactive command name only, no arguments), "
-            "buffer-input (literal text), minibuffer-input (literal text, "
-            "without RET), key (Emacs kbd notation, e.g. RET), "
-            "verify (one assertion), fail (one contradictory outcome), "
-            "judge (failure because progress is impossible). "
-            "Use at most 24 actions. Include every required input and one "
-            "verify for EACH expected result, matching fail choices, and "
-            "a judge failure choice. Use switch-to-buffer then minibuffer-input "
-            "then RET to create/select a named buffer. Mode commands toggle; "
-            "run them only if needed. Buffer text must be literal sample "
-            "content satisfying the requested length. Never generate Elisp, "
-            "eval commands, or commands with parenthesized arguments. "
-            "Verification must wait until all setup and test actions complete. "
-            "Assertions must concern observed facts, not instructions to act. "
-            "Example action: {\"kind\":\"command\",\"value\":\"switch-to-buffer\","
-            "\"description\":\"Start selecting a buffer\"}. "
-            "Use EXACTLY the kind strings listed above.")
+            "Plan this Emacs test as ordered, observable milestones. "
+            "Return JSON with instructions and stages. Each stage has a goal "
+            "and actions. The goal MUST be an observable postcondition that "
+            "will be verified, not an instruction to act. User actions run "
+            "ONCE in their listed order; verify "
+            "actions are checked when that stage's operations finish. Put "
+            "intermediate assertions in the stage where they are visible. "
+            "Include every setup action and every expected result. Each action "
+            "has kind, value, description, optional (boolean). Kinds: command "
+            "(interactive name without arguments), buffer-input (literal text), "
+            "minibuffer-input (literal input without RET), key (kbd notation), "
+            "verify (an observable assertion), fail, judge. Every stage must "
+            "have at least one verify. Use at most 12 stages and 60 actions. "
+            "Keep milestones small but combine related operations and checks. "
+            "Typing leaves point at the end of the input. Navigate from a "
+            "known anchor: M-< is beginning of buffer, M-> is end, C-n moves "
+            "down one line, C-p up one line. Never invent a prefix argument "
+            "to navigate. Use command names or known keys. Opening a buffer "
+            "requires switch-to-buffer, minibuffer-input, then RET; split "
+            "actions at transitions into and out of prompts. Do not invent "
+            "minibuffer responses for commands that act immediately. If a "
+            "command might prompt, mark conditional responses optional=true "
+            "and state the condition in their description. All other actions "
+            "are optional=false. Toggle a mode only once. Input must be exact "
+            "literal content, with only requested newlines. Do not add trailing "
+            "newlines unless needed. Never generate Elisp or eval commands. "
+            "Verification uses the frame: lines ending with newline characters "
+            "are hard breaks; visual wraps have no newline. Do not inspect "
+            "internals or alter text to make assertions pass. A requested false "
+            "assertion must remain false; perform its actions and then fail.")
            :response-format llm-test--action-plan-response-schema
-           :max-tokens 2000))
+           :max-tokens 4000))
          (response nil) (failure nil) (finished nil)
          (request
           (llm-chat-async
@@ -1324,12 +1347,10 @@ When PLAN is non-nil, use its proposed input instead of sample input."
     (unless (stringp response)
       (error "Action planning returned no text"))
     (llm-test--log "[Planner response] %s" response)
-    (let ((actions (llm-test--parse-action-plan response setup)))
-      (llm-test--log "[Action plan] %d proposed actions" (length (plist-get actions :actions)))
-      (llm-test--log "[Plan instructions] %s" (plist-get actions :instructions))
-      (dolist (action (plist-get actions :actions))
-        (llm-test--log "[Action plan] %S" action))
-      actions)))
+    (let ((plan (llm-test--parse-action-plan response setup)))
+      (llm-test--log "[Plan instructions] %s" (plist-get plan :instructions))
+      (llm-test--log "[Action plan] %S" plan)
+      plan)))
 
 (defun llm-test--decision-act (emacs-info action)
   "Execute ACTION in EMACS-INFO and return its result."
@@ -1386,7 +1407,7 @@ When PLAN is non-nil, use its proposed input instead of sample input."
         (sit-for 0.1)))))
 
 (defun llm-test--run-legacy-decision-test (provider emacs-info setup test
-                                           &optional plan)
+						    &optional plan)
   "Try to execute SETUP and TEST using decision PROVIDER.
 Return a test result on a confident verdict, or nil to use chat."
   (let ((instructions (format "Setup instructions:\n%s\n\nTest to execute:\n%s"
@@ -1399,7 +1420,7 @@ Return a test result on a confident verdict, or nil to use chat."
     (while (and continue (< step llm-test-decision-max-actions))
       (cl-incf step)
       (let* ((state (read (llm-test--eval-in-emacs
-                          emacs-info llm-test--frame-state-elisp)))
+                           emacs-info llm-test--frame-state-elisp)))
              (actions (seq-take
                        (llm-test--decision-actions emacs-info instructions
                                                    plan)
@@ -1512,7 +1533,7 @@ Return a test result on a confident verdict, or nil to use chat."
                                  (string-match "\\`a\\([0-9]+\\)\\'"
                                                (symbol-name choice))
                                  (string-to-number (match-string 1
-                                                                  (symbol-name choice)))))
+                                                                 (symbol-name choice)))))
                      (action (and index (nth index actions))))
                 (if (not action)
                     (setq continue nil)
@@ -1531,7 +1552,7 @@ Return a test result on a confident verdict, or nil to use chat."
                           observations))))))))))
     result))
 
-(defun llm-test--run-decision-test (provider emacs-info setup test &optional plan)
+(defun llm-test--run-catalog-decision-test (provider emacs-info setup test &optional plan)
   "Execute PLAN through PROVIDER, retaining every action and judgment."
   (if (not plan)
       (llm-test--run-legacy-decision-test provider emacs-info setup test)
@@ -1542,7 +1563,7 @@ Return a test result on a confident verdict, or nil to use chat."
       (while (and running (< step llm-test-decision-max-actions))
         (cl-incf step)
         (let* ((state (read (llm-test--eval-in-emacs
-                            emacs-info llm-test--frame-state-elisp)))
+                             emacs-info llm-test--frame-state-elisp)))
                (frame (condition-case nil
                           (json-parse-string state :object-type 'alist
                                              :false-object nil :null-object nil)
@@ -1570,11 +1591,11 @@ Return a test result on a confident verdict, or nil to use chat."
                         'action
                         (and choices
                              (llm-decide
-                         provider
-                         (list (make-llm-question-choice
-                                :name 'action :choices choices
-                                :instructions "Choose the next action from the plan. Use the history to avoid repeating completed input or toggling enabled modes. Verify only after all setup and typing are complete. Fail only for an observed contradiction, not an unfinished step."))
-                         context))))
+                              provider
+                              (list (make-llm-question-choice
+                                     :name 'action :choices choices
+                                     :instructions "Choose the next action from the plan. Use the history to avoid repeating completed input or toggling enabled modes. Verify only after all setup and typing are complete. Fail only for an observed contradiction, not an unfinished step."))
+                              context))))
                (choice (and (llm-decision-choice-p answer)
                             (llm-decision-choice-choice answer)))
                (confidence (and (llm-decision-choice-p answer)
@@ -1592,7 +1613,7 @@ Return a test result on a confident verdict, or nil to use chat."
            ((memq (car action) '(fail judge))
             (push (format "FAIL: %S" action) history)
             (setq result (make-llm-test-result :passed-p nil
-                                              :reason (cadr action))
+                                               :reason (cadr action))
                   running nil))
            ((eq (car action) 'verify)
             (let* ((judgment
@@ -1633,12 +1654,192 @@ Return a test result on a confident verdict, or nil to use chat."
                               (error-message-string err))))))
               (sit-for 0.1)
               (let ((after (read (llm-test--eval-in-emacs
-                                 emacs-info llm-test--frame-state-elisp))))
+                                  emacs-info llm-test--frame-state-elisp))))
                 (push (format "Action %S => %s\nFrame after: %s"
                               action outcome after) history)
                 (llm-test--log "[Decision frame after action %d]\n%s"
                                step after)))))))
       result)))
+
+(defun llm-test--parse-stage-plan (object)
+  "Validate a milestone plan OBJECT, preserving repeated action occurrences."
+  (let ((instructions (alist-get "instructions" object nil nil #'string=))
+        (stages (alist-get "stages" object nil nil #'string=))
+        (total 0) parsed)
+    (unless (and (stringp instructions) (< 0 (length instructions) 8001)
+                 (listp stages) (< 0 (length stages) 13))
+      (error "Plan requires instructions and 1 to 12 stages"))
+    (dolist (stage stages)
+      (let* ((goal (alist-get "goal" stage nil nil #'string=))
+             (items (alist-get "actions" stage nil nil #'string=))
+             ;; The required goal is itself a milestone postcondition.
+             (items (if (seq-some
+                         (lambda (item)
+                           (equal (alist-get "kind" item nil nil #'string=)
+                                  "verify")) items)
+                        items
+                      (append items
+                              (list `((kind . "verify") (value . ,goal)
+                                      (description . "Milestone postcondition")
+                                      (optional . nil))))))
+             (catalog (llm-test--parse-action-plan
+                       (json-encode
+                        `(:instructions ,instructions :actions ,(vconcat items)))
+                       nil t))
+             (actions (plist-get catalog :actions)))
+        (unless (and (stringp goal) (< 0 (length goal) 1001))
+          (error "Stage requires an observable goal"))
+        (cl-incf total (length actions))
+        (when (> total 60) (error "Plan exceeds 60 actions"))
+        (setq actions
+              (cl-mapcar
+               (lambda (action item)
+                 (let ((optional (alist-get "optional" item nil nil #'string=)))
+                   (unless (memq optional '(nil t))
+                     (error "Action optional must be a boolean"))
+                   (append action (list optional))))
+               actions items))
+        (push (list :goal goal :actions actions) parsed)))
+    (list :instructions instructions :stages (nreverse parsed))))
+
+(defvar llm-test--decision-history nil
+  "Action and judgment history retained for chat handoff.")
+
+(defconst llm-test--decision-observation-guide
+  "The frame is the current observation. Window lines are visible display text. \
+A newline character at the end of an entry is a hard buffer newline; entries \
+without it indicate visual wrapping. Point is a character offset. The active \
+minibuffer reports its prompt and literal input. Older observations in the \
+history do not describe the current frame. Verify only facts with evidence; \
+absence of evidence is not an observed contradiction."
+  "General interpretation of decision observations.")
+
+(defun llm-test--run-stage-decision-test
+    (provider emacs-info setup test plan)
+  "Execute PLAN's ordered milestones through decision PROVIDER."
+  (let ((stages (plist-get plan :stages))
+        (stage-index 0) (action-index 0) (verified nil)
+        (history nil) (result nil) (running t) (step 0))
+    (while (and running (< step llm-test-decision-max-actions))
+      (cl-incf step)
+      (let* ((state (read (llm-test--eval-in-emacs
+                           emacs-info llm-test--frame-state-elisp)))
+             (frame (json-parse-string state :object-type 'alist
+                                       :false-object nil :null-object nil))
+             (active (alist-get 'active (alist-get 'minibuffer frame)))
+             (stage (nth stage-index stages))
+             (catalog (plist-get stage :actions))
+             (operations (seq-filter
+                          (lambda (a) (memq (car a)
+                                            '(command key buffer-input
+						      minibuffer-input))) catalog))
+             (checks (seq-filter (lambda (a) (eq (car a) 'verify)) catalog))
+             (next (nth action-index operations))
+             (applicable
+              (and next (pcase (car next)
+                          ('minibuffer-input active)
+                          ((or 'buffer-input 'command) (not active))
+                          (_ t))))
+             (choices
+              (if next
+                  (append
+                   (when applicable
+                     (list (cons 'execute
+                                 (format "Execute/%s/%s: %s"
+                                         (car next) (cadr next) (nth 2 next)))))
+                   (when (nth 3 next)
+                     '((skip . "Skip this optional action because its condition is absent or its intended effect is already satisfied")))
+                   '((unobserved . "Handoff: the next planned action cannot progress this observed state")))
+                (append
+                 (cl-loop for check in checks for i from 0
+                          unless (memq i verified)
+                          collect (cons (intern (format "v%d" i))
+                                        (format "Verify/%s: %s"
+                                                (cadr check) (nth 2 check)))
+                          and collect (cons (intern (format "f%d" i))
+                                            (format "Fail/Observed contradiction of: %s"
+                                                    (cadr check))))
+                 '((unobserved . "Handoff: required evidence is not visible; neither Verify nor Fail is justified")))))
+             (context
+              (format "%s\nSetup:\n%s\nTest:\n%s\nPlan instructions:\n%s\nMilestone %d/%d: %s\nCompleted operations in this milestone: %d/%d\nCurrent frame:\n%s\nFull action and judgment history:\n%s"
+                      llm-test--decision-observation-guide setup test
+                      (plist-get plan :instructions) (1+ stage-index)
+                      (length stages) (plist-get stage :goal) action-index
+                      (length operations) state
+                      (mapconcat #'identity (reverse history) "\n")))
+             (answer
+              (alist-get
+               'action
+               (llm-decide
+                provider
+                (list (make-llm-question-choice
+                       :name 'action :choices choices
+                       :instructions
+                       (if next
+                           "Choose the next planned user action when applicable. Skip only an explicitly optional action whose condition is absent. Handoff if the planned action is inappropriate. Completed operations must not be repeated."
+                         "Choose Verify for an assertion supported by the current frame and action history, Fail for an observed contradiction, or Handoff for unavailable evidence. Judge only this milestone, not a future or past state.")))
+                context)))
+             (choice (and (llm-decision-choice-p answer)
+                          (llm-decision-choice-choice answer)))
+             (confidence (and (llm-decision-choice-p answer)
+                              (llm-decision-choice-confidence answer))))
+        (llm-test--log "[Decision context %d]\n%s" step context)
+        (llm-test--log "[Decision choices] %S" choices)
+        (llm-test--log "[Decision %d] %s (%s)" step choice confidence)
+        (cond
+         ((or (not (assq choice choices)) (not confidence)
+              (< confidence llm-test-decision-min-confidence)
+              (eq choice 'unobserved))
+          (llm-test--log "[Decision handoff] %s (%s)" choice confidence)
+          (setq running nil))
+         ((eq choice 'skip)
+          (push (format "Skipped optional action: %S" next) history)
+          (cl-incf action-index))
+         ((eq choice 'execute)
+          (condition-case err
+              (let ((outcome (llm-test--decision-act emacs-info next)))
+                (llm-test--log "[Decision action] %S => %s" next outcome)
+                (push (format "Action %S => %s" next outcome) history)
+                (cl-incf action-index)
+                (sit-for 0.1))
+            (error
+             (push (format "Execution error: %s" (error-message-string err))
+                   history)
+             (llm-test--log "[Decision handoff] %s" (car history))
+             (setq running nil))))
+         ((string-prefix-p "f" (symbol-name choice))
+          (let ((check (nth (string-to-number
+                             (substring (symbol-name choice) 1)) checks)))
+            (push (format "Fail %S: confidence %s" (cadr check) confidence)
+                  history)
+            (setq result (make-llm-test-result
+                          :passed-p nil
+                          :reason (format "Observed contradiction: %s\n%s"
+                                          (cadr check) state))
+                  running nil)))
+         (t
+          (let* ((index (string-to-number (substring (symbol-name choice) 1)))
+                 (check (nth index checks)))
+            (push index verified)
+            (push (format "Verify %S: confidence %s" (cadr check) confidence)
+                  history)
+            (llm-test--log "[Verification] %s" (car history))
+            (when (= (length verified) (length checks))
+              (cl-incf stage-index)
+              (setq action-index 0 verified nil)
+              (when (= stage-index (length stages))
+                (setq result (make-llm-test-result
+                              :passed-p t
+                              :reason (mapconcat #'identity (reverse history) "\n"))
+                      running nil))))))))
+    (setq llm-test--decision-history (reverse history))
+    result))
+
+(defun llm-test--run-decision-test (provider emacs-info setup test &optional plan)
+  "Execute a milestone PLAN or the original decision catalog."
+  (if (plist-get plan :stages)
+      (llm-test--run-stage-decision-test provider emacs-info setup test plan)
+    (llm-test--run-catalog-decision-test provider emacs-info setup test plan)))
 
 (defun llm-test--run-test-async (provider prompt iteration suggestions callback)
   "Run one async iteration of the agent loop.
@@ -1727,6 +1928,8 @@ so that Emacs remains responsive."
                     user-message
                     :context llm-test--system-prompt
                     :tools tools)))
+         (llm-test--decision-history nil)
+         (decision-plan nil)
          (done nil)
          (final-result nil))
     ;; Set global variables so async callbacks (process filters) can see them.
@@ -1747,7 +1950,8 @@ so that Emacs remains responsive."
                        (llm-test--log "[Action plan error] %s"
                                       (error-message-string err))
                        nil)))))
-        (setq final-result
+        (setq decision-plan plan
+              final-result
               (llm-test--run-decision-test
                decision-provider emacs-info group-setup
                (llm-test-spec-description test-spec) plan)))
@@ -1756,8 +1960,10 @@ so that Emacs remains responsive."
                             emacs-info llm-test--frame-state-elisp))))
           (setf (llm-chat-prompt-interaction-content
                  (car (llm-chat-prompt-interactions prompt)))
-                (format "%s\n\nCurrent frame after decision-agent handoff:\n%s"
-                        user-message state)))))
+                (format "%s\n\nPlanned instructions:\n%s\nCompleted action and judgment history:\n%s\nCurrent frame after decision-agent handoff:\n%s"
+                        user-message (plist-get decision-plan :instructions)
+                        (mapconcat #'identity llm-test--decision-history "\n")
+                        state)))))
     (if final-result
         (setq done t)
       ;; The current llm development head still uses the legacy `incf'
@@ -1797,7 +2003,7 @@ Returns a list of `llm-test-group' structs."
 
 (cl-defun llm-test-register-tests (directory &key provider extra-load-path
                                              init-forms)
-  "Register YAML test specs from DIRECTORY with ERT.
+	  "Register YAML test specs from DIRECTORY with ERT.
 PROVIDER is the LLM provider to use; defaults to `llm-test-provider'
 or the Elisp in `llm-test-provider-elisp-environment-variable'.
 
@@ -1805,37 +2011,37 @@ EXTRA-LOAD-PATH is a list of directories to add to the test subprocess
 `load-path'.
 
 INIT-FORMS is a list of elisp forms to evaluate in the subprocess at startup."
-  (let ((groups (llm-test-load-directory directory)))
-    (dolist (group groups)
-      (let ((group-slug (llm-test--slugify (llm-test-group-name group)))
-            (setup (llm-test-group-setup group)))
-        (cl-loop for test in (llm-test-group-tests group)
-                 for idx from 1
-                 for test-name = (intern (format "llm-test/%s/%d" group-slug idx))
-                 for description = (llm-test-spec-description test)
-                 do (let ((the-test test)
-                          (the-setup setup)
-                          (the-provider provider)
-                          (the-load-path extra-load-path)
-                          (the-init-forms init-forms))
-                      (ert-set-test
-                       test-name
-                       (make-ert-test
-                        :name test-name
-                        :expected-result-type (if (llm-test-spec-expected-failure the-test) :failed :passed)
-                        :documentation (format "LLM test: %s (test %d)\n%s"
-                                               (llm-test-group-name group)
-                                               idx description)
-                        :body (lambda ()
-                                (let ((emacs-info (llm-test--start-emacs
-                                                   :extra-load-path the-load-path
-                                                   :init-forms the-init-forms)))
-                                  (unwind-protect
-                                      (let ((result (llm-test--run-test
-                                                     the-provider emacs-info
-                                                     the-setup the-test)))
-                                        (llm-test--report-result result))
-                                    (llm-test--stop-emacs emacs-info))))))))))))
+	  (let ((groups (llm-test-load-directory directory)))
+	    (dolist (group groups)
+	      (let ((group-slug (llm-test--slugify (llm-test-group-name group)))
+		    (setup (llm-test-group-setup group)))
+		(cl-loop for test in (llm-test-group-tests group)
+			 for idx from 1
+			 for test-name = (intern (format "llm-test/%s/%d" group-slug idx))
+			 for description = (llm-test-spec-description test)
+			 do (let ((the-test test)
+				  (the-setup setup)
+				  (the-provider provider)
+				  (the-load-path extra-load-path)
+				  (the-init-forms init-forms))
+			      (ert-set-test
+			       test-name
+			       (make-ert-test
+				:name test-name
+				:expected-result-type (if (llm-test-spec-expected-failure the-test) :failed :passed)
+				:documentation (format "LLM test: %s (test %d)\n%s"
+						       (llm-test-group-name group)
+						       idx description)
+				:body (lambda ()
+					(let ((emacs-info (llm-test--start-emacs
+							   :extra-load-path the-load-path
+							   :init-forms the-init-forms)))
+					  (unwind-protect
+					      (let ((result (llm-test--run-test
+							     the-provider emacs-info
+							     the-setup the-test)))
+						(llm-test--report-result result))
+					    (llm-test--stop-emacs emacs-info))))))))))))
 
 (defun llm-test--report-result (result)
   "Report RESULT as an ERT pass or failure.

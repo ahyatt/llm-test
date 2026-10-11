@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import time
+import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = [("visual-line-tests.yaml", 1), ("ido-tests.yaml", 1)] + [
@@ -23,10 +24,15 @@ parser.add_argument("--output", type=Path, default=ROOT / "quality" / "runs")
 args = parser.parse_args()
 out = args.output / args.label
 out.mkdir(parents=True, exist_ok=True)
+snapshot = out / "source"
+snapshot.mkdir(exist_ok=True)
+shutil.copy2(ROOT / "llm-test.el", snapshot / "llm-test.el")
+revision = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"],
+                                   cwd=ROOT, text=True).strip()
 packages = (sorted((ROOT / ".eldev").glob("*/packages/*/"))
             + sorted((args.llm_directory / ".eldev").glob("*/packages/*/")))
 command = ["emacs", "-Q", "--batch", "--eval", "(setq load-prefer-newer t)"]
-for directory in [ROOT, args.llm_directory.resolve()] + packages:
+for directory in [snapshot, args.llm_directory.resolve()] + packages:
     if directory.parent.name == "packages" and directory.name.startswith("llm-"):
         continue
     command += ["-L", str(directory)]
@@ -40,6 +46,7 @@ for repeat in range(1, args.repeats + 1):
         env.update(LLM_TEST_QUALITY_CREDENTIALS=str(args.credentials.resolve()),
                    LLM_TEST_QUALITY_SCENARIO=str(ROOT / "testscripts" / filename),
                    LLM_TEST_QUALITY_INDEX=str(index),
+                   LLM_TEST_QUALITY_PROCESS=str(prefix) + ".process.json",
                    LLM_TEST_QUALITY_LLM_LOG=str(prefix) + ".llm.log")
         started = time.monotonic()
         with open(str(prefix) + ".stdout.log", "w") as log:
@@ -50,12 +57,21 @@ for repeat in range(1, args.repeats + 1):
             except subprocess.TimeoutExpired:
                 exit_code = 124
         trace = Path(str(prefix) + ".stdout.log").read_text()
+        if exit_code == 124:
+            process_file = Path(str(prefix) + ".process.json")
+            if process_file.exists():
+                info = json.loads(process_file.read_text())
+                socket = str(Path(info["socket_dir"]) / info["server_name"])
+                subprocess.run(["emacsclient", "--socket-name", socket,
+                                "--eval", "(kill-emacs)"],
+                               capture_output=True, timeout=10)
         matches = re.findall(r"^QUALITY_RESULT (.*)$", trace, re.MULTILINE)
         record = json.loads(matches[-1]) if matches else {
             "correct": False, "error": "No measurement", "exit_code": exit_code,
             "seconds": time.monotonic() - started,
         }
-        record.update(repeat=repeat, case=number, scenario=filename)
+        record.update(repeat=repeat, case=number, scenario=filename,
+                      revision=revision)
         logs = re.findall(r"^llm-test debug log: (.*)$", trace, re.MULTILINE)
         if logs:
             source = Path(logs[-1])

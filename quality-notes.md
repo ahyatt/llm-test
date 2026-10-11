@@ -31,6 +31,8 @@ and demotion; checkbox statistics; and a deliberately false TODO assertion.
 | Experiment | Commit | Correct | Fallbacks | Median seconds | Decision calls |
 |---|---|---|---|---|---|
 | 0: current catalog agent | `534b814` | 3/6 | 3/6 | 16.6 | 99 total |
+| 1: user-action-only chat (three Org positives) | `c4f8483` | 0/3 | 2/3 | 150 (timeout cap) | incomplete |
+| 2: ordered milestones, one verification decision | pending | pending | pending | pending | pending |
 
 ## Experiment 0: current catalog agent
 
@@ -60,6 +62,27 @@ programmatic setup must be supplied before the run through `:init-forms`.
 Corrected the chat observation instructions: visible lines are display text,
 not necessarily the full buffer, and embedded newlines distinguish hard breaks
 from wrapping.
+
+Result: the TODO run failed early; subtree and checkbox runs each timed out at
+150 seconds after entering fallback chat. Removing Lisp is necessary to preserve
+the tested interaction, but does not fix the flat catalog. The timeout runs were
+counted as failures, not dropped. Traces: `quality/runs/user-actions-only/`.
+
+## Experiment 2: ordered milestones and single verification
+
+Hypothesis: local ordering removes skipped/repeated input, and milestone checks
+avoid verifying a transient state too late. A single choice among Verify, Fail,
+and unavailable evidence avoids the contradictory second boolean judgment.
+Predict all six tasks correct without chat fallback, with median below 20s.
+
+The planner generates stages with ordered user actions and local assertions.
+The runtime offers the next operation, optional skip (only when explicitly
+planned), or handoff. It then offers unverified assertions and their
+contradictions. An unavailable observation hands off instead of counting as
+false. Repeated commands remain distinct occurrences. Every prior action and
+judgment remains in context, while old full frame snapshots stay in debug logs
+rather than drowning out the current observation. Handoff includes this history.
+No scenario-specific commands or state checks were added to runtime behavior.
 
 ## Lessons
 
