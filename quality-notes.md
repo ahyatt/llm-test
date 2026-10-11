@@ -188,3 +188,34 @@ and the initial revision completed Ido without fallback at 47.4 seconds. The
 visual procedure completed correctly but a low-confidence final verdict caused
 three fallback calls (29.0 seconds). More schema constraints alone do not ensure
 accurate planning or confident judgments. Traces: `quality/runs/native-keys/`.
+
+## Experiment 9: simpler schema and final source judgments
+
+Hypothesis: keep kind enums and native validation, but avoid large per-value
+schema unions that produced degenerate Gemma output. Split final source judging
+into action completion and assertions. Traces: `quality/runs/simple-schema/`.
+
+The visual run's individual checks succeeded, but final judgments were only
+0.37/0.44 and caused seven unnecessary chat calls. This duplicates the checks
+rather than supplying new evidence. The next experiment follows the original
+protocol: audit plan fidelity before execution and finish when every planned
+assertion has passed. Keep the pre-execution audit and independent benchmark
+oracles to catch missing requirements. No decision thresholds are reduced.
+
+Experiment 8 also exposed two instrumentation issues. Bound-key reporting used
+the server evaluation buffer instead of the selected window's buffer, so Org
+bindings incorrectly appeared nil. Checklist correctness was judged by exact
+indentation even though the requested assertions concern checkbox state and
+statistics. Correct that oracle's indentation sensitivity; do not change the
+agent to satisfy the measurement. Subtree manipulation really failed: point
+ended after the last heading and the demotion command had no target. Give the
+planner general guidance to anchor context-sensitive editing after structural
+changes; do not assume commands preserve point or final newlines.
+
+## Experiment 10: verification completion and stable planning
+
+Hypothesis: return to the requested verify-all completion rule, retain the
+pre-execution fidelity audit, and set planner temperature to zero. Avoid a
+second whole-test judgment that merely repeats supported milestone checks.
+Correct key-routing observations and teach the planner to anchor after
+structural edits. Keep every actual command and verification in the trace.

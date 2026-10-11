@@ -84,7 +84,8 @@
            (`("org task editing" . 3)
             "(with-current-buffer \"project-tasks\"
                (and (eq major-mode 'org-mode)
-                    (equal (string-trim (buffer-string))
+                    (equal (replace-regexp-in-string \"^[ \\t]+\" \"\"
+                                                    (string-trim (buffer-string)))
                            \"* Packing [1/2]\\n- [X] Passport\\n- [ ] Tickets\")))")
            (`("org task editing" . 4)
             "(with-current-buffer \"project-tasks\"

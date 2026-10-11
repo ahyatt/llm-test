@@ -418,7 +418,9 @@ The YAML should contain a single group document with keys:
              :key-bindings
              (let ((bindings (make-hash-table :test 'equal)))
                (dolist (key llm-test--observed-keys)
-                 (let ((command (key-binding (kbd key) t)))
+                 (let ((command
+                        (with-current-buffer (window-buffer (selected-window))
+                          (key-binding (kbd key) t))))
                    (when (symbolp command)
                      (puthash key (symbol-name command) bindings))))
                bindings)
@@ -1293,31 +1295,15 @@ When PLAN is non-nil, use its proposed input instead of sample input."
         :actions
         (:type "array"
          :items
-         (:anyOf
-          [(:type "object"
-            :properties
-            (:kind (:type "string" :enum ["command"])
-             :value (:type "string")
-             :description (:type "string")
-             :optional (:type "boolean"))
-            :required ["kind" "value" "description" "optional"]
-            :additionalProperties :false)
-           (:type "object"
-            :properties
-            (:kind (:type "string" :enum ["key"])
-             :value (:type "string")
-             :description (:type "string")
-             :optional (:type "boolean"))
-            :required ["kind" "value" "description" "optional"]
-            :additionalProperties :false)
-           (:type "object"
-            :properties
-            (:kind (:type "string" :enum ["buffer-input" "minibuffer-input"])
-             :value (:type "string")
-             :description (:type "string")
-             :optional (:type "boolean"))
-            :required ["kind" "value" "description" "optional"]
-            :additionalProperties :false)]))
+         (:type "object"
+          :properties
+          (:kind (:type "string"
+                  :enum ["command" "key" "buffer-input" "minibuffer-input"])
+           :value (:type "string")
+           :description (:type "string")
+           :optional (:type "boolean"))
+          :required ["kind" "value" "description" "optional"]
+          :additionalProperties :false))
         :checks (:type "array" :minItems 1 :items (:type "string")))
        :required ["goal" "actions" "checks"]
        :additionalProperties :false)))
@@ -1449,9 +1435,11 @@ An ambiguous audit is not proof of correctness; execution checks remain required
             "Typing leaves point at the END of input. Navigate from known "
             "anchors: M-< is buffer beginning, M-> end, C-n one line down, C-p "
             "one line up. Never invent prefix arguments for navigation. Use "
-            "command names or keys from the supplied enum. Every key action "
-            "must be ONE enum entry. Use several ordered actions for multiple "
-            "navigation keys. Split at transitions into/out of "
+            "real command names and bound keys. Every key action "
+            "must be ONE native binding. Use several ordered actions for multiple "
+            "navigation keys. Before context-sensitive editing, navigate to a "
+            "known target line using a buffer anchor; do not assume structural "
+            "editing preserves point or creates no ending newline. Split at transitions into/out of "
             "prompts. Do not invent input for commands that act immediately. "
             "If a command might prompt, mark conditional responses optional "
             "and describe the condition. Other operations are optional=false. "
@@ -1472,25 +1460,9 @@ An ambiguous audit is not proof of correctness; execution checks remain required
             "unobservable variable checks. Do not add exploratory operations "
             "merely to verify visible text.")
            :response-format schema
+           :temperature 0
            :max-tokens 4000))
          (response nil) (failure nil) (finished nil)
-         (_schema-commands
-          (when-let* ((commands (plist-get reference :commands)))
-            (let* ((properties (plist-get schema :properties))
-                   (stages (plist-get properties :stages))
-                   (stage (plist-get stages :items))
-                   (actions (plist-get (plist-get stage :properties) :actions))
-                   (variants (plist-get (plist-get actions :items) :anyOf))
-                   (command (aref variants 0)))
-              (setf (plist-get (plist-get (plist-get command :properties) :value)
-                               :enum)
-                    (vconcat
-                     (seq-remove
-                      (lambda (name) (not (llm-test--user-command-p name)))
-                      commands)))
-              (setf (plist-get
-                     (plist-get (plist-get (aref variants 1) :properties) :value)
-                     :enum) (vconcat (plist-get reference :keys))))))
          (request
           (llm-chat-async
            provider prompt
@@ -1762,7 +1734,7 @@ Return a test result on a confident verdict, or nil to use chat."
                                  collect (cons (intern (format "a%d" i))
                                                (format "%s/%s: %s" (car a)
                                                        (cadr a) (nth 2 a)))))
-               (context (format "YAML setup:\n%s\nTest:\n%s\nPlan:\n%s\nOrdered operations in this milestone:\n%s\nCurrent frame:\n%s\nFull action and judgment history:\n%s"
+               (context (format "YAML setup:\n%s\nTest:\n%s\nPlan:\n%s\nCurrent frame:\n%s\nFull action and judgment history:\n%s"
                                 setup test (plist-get plan :instructions) state
                                 (mapconcat #'identity (reverse history) "\n")))
                (answer (alist-get
@@ -1907,35 +1879,6 @@ buffer text is visible. When the bounds match, all accessible text is on screen;
 the lines array then provides complete evidence about hard newlines and wrapping."
   "General interpretation of decision observations.")
 
-(defun llm-test--original-test-verdict (provider setup test state history)
-  "Check the original SETUP and TEST against STATE and completed HISTORY."
-  (let* ((answer
-          (alist-get
-           'outcome
-           (llm-decide
-            provider
-            (list (make-llm-question-choice
-                   :name 'outcome
-                   :instructions "Judge the original specification, independently of the planner's checks. Pass only if all original assertions are supported by the current frame or verified intermediate history. A requested assertion that is false must fail, even when the test expects that failure."
-                   :choices
-                   '((passed . "All original required actions and assertions are supported")
-                     (failed . "An original assertion is contradicted or a required action was omitted")
-                     (unobserved . "Evidence for an original requirement is unavailable"))))
-            (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nCurrent frame:\n%s\nCompleted actions and checks:\n%s"
-                    llm-test--decision-observation-guide setup test state
-                    (mapconcat #'identity history "\n")))))
-         (choice (and (llm-decision-choice-p answer)
-                      (llm-decision-choice-choice answer)))
-         (confidence (and (llm-decision-choice-p answer)
-                          (llm-decision-choice-confidence answer))))
-    (llm-test--log "[Original test verdict] %s (%s)" choice confidence)
-    (when (and confidence (>= confidence llm-test-decision-min-confidence)
-               (memq choice '(passed failed)))
-      (make-llm-test-result
-       :passed-p (eq choice 'passed)
-       :reason (format "Original test verdict: %s\n%s"
-                       choice (mapconcat #'identity history "\n"))))))
-
 (defun llm-test--run-stage-decision-test
     (provider emacs-info setup test plan)
   "Execute PLAN's ordered milestones through decision PROVIDER."
@@ -2075,8 +2018,12 @@ the lines array then provides complete evidence about hard newlines and wrapping
               (cl-incf stage-index)
               (setq action-index 0 verified nil)
               (when (= stage-index (length stages))
-                (setq result (llm-test--original-test-verdict
-                              provider setup test state (reverse history))
+                (setq result
+                      (make-llm-test-result
+                       :passed-p t
+                       :reason (format "All planned assertions verified\n%s"
+                                       (mapconcat #'identity
+                                                  (reverse history) "\n")))
                       running nil))))))))
     (setq llm-test--decision-history (reverse history))
     result))

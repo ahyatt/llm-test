@@ -88,11 +88,9 @@ function concatenates them into a single string."
            (stages (plist-get properties :stages))
            (actions (plist-get
                      (plist-get (plist-get stages :items) :properties) :actions))
-           (variants (plist-get (plist-get actions :items) :anyOf))
-           (kinds (cl-loop for variant across variants
-                           append (append (plist-get
-                                           (plist-get (plist-get variant :properties)
-                                                      :kind) :enum) nil))))
+           (kinds (append (plist-get
+                           (plist-get (plist-get (plist-get actions :items)
+                                                :properties) :kind) :enum) nil)))
       (should (equal kinds '("command" "key" "buffer-input" "minibuffer-input")))
       (should (stringp (json-serialize schema))))))
 
@@ -106,7 +104,7 @@ function concatenates them into a single string."
 
 (ert-deftest llm-test-stage-checks-precede-later-mutations ()
   "Intermediate evidence is checked before the next milestone changes it."
-  (let ((answers '(execute v0 execute v0 passed))
+  (let ((answers '(execute v0 execute v0))
         (executed nil) (contexts nil))
     (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
                (lambda (&rest _) "\"{\\\"minibuffer\\\":{\\\"active\\\":false}}\""))
@@ -115,9 +113,14 @@ function concatenates them into a single string."
               ((symbol-function 'llm-decide)
                (lambda (_ questions context)
                  (push context contexts)
-                 (list (cons (llm-question-name (car questions))
-                             (make-llm-decision-choice
-                                      :choice (pop answers) :confidence 0.95))))))
+                 (if (llm-question-bool-p (car questions))
+                     (mapcar (lambda (q)
+                               (cons (llm-question-name q)
+                                     (make-llm-decision-bool :confidence 0.95)))
+                             questions)
+                   (list (cons (llm-question-name (car questions))
+                               (make-llm-decision-choice
+                                :choice (pop answers) :confidence 0.95)))))))
 	     (let ((result
 		    (llm-test--run-decision-test
 		     nil nil "" ""
@@ -130,7 +133,7 @@ function concatenates them into a single string."
 							       (verify "Beta visible" "Check" nil))))))))
                (should (llm-test-result-passed-p result))
                (should (equal (reverse executed) '("alpha" "beta")))
-        (should (= (length contexts) 5))
+        (should (= (length contexts) 4))
                (should (string-match-p "Verify.*Alpha visible" (car contexts)))))))
 
 (ert-deftest llm-test-stage-unavailable-evidence-hands-off ()
@@ -192,7 +195,7 @@ function concatenates them into a single string."
       (let ((result (llm-test--run-decision-test nil nil "setup" "test" plan)))
         (should (llm-test-result-passed-p result))
         (should (= (length executed) 1))
-        (should (= (length contexts) 5))
+        (should (= (length contexts) 4))
         (should (string-match-p "Text visible.*probability 0.95" (car contexts)))
         (should (string-match-p "buffer-input" (car contexts)))))))
 
