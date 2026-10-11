@@ -235,6 +235,20 @@ The YAML should contain a single group document with keys:
 (require 'json)
 (defvar llm-test--observed-keys nil)
 (defvar llm-test--observed-modes nil)
+(defvar llm-test--input-request nil)
+(defvar llm-test--last-message nil)
+
+(defun llm-test--observe-message (&rest args)
+  (setq llm-test--last-message
+        (when (car args) (apply #'format-message args))))
+(advice-add 'message :after #'llm-test--observe-message)
+
+(defun llm-test--observe-read-event (fn &rest args)
+  (let ((llm-test--input-request
+         (list :kind \"key\" :prompt (or (car args) (current-message)
+                                            llm-test--last-message))))
+    (apply fn args)))
+(advice-add 'read-event :around #'llm-test--observe-read-event)
 
 (defun llm-test--plain-string (value)
   (cond
@@ -416,6 +430,7 @@ The YAML should contain a single group document with keys:
              (list :number selected-win-num
                    :buffer (buffer-name (window-buffer (selected-window))))
              :windows windows
+             :input-request llm-test--input-request
              :key-bindings
              (let ((bindings (make-hash-table :test 'equal)))
                (dolist (key llm-test--observed-keys)
@@ -1318,7 +1333,7 @@ Load mode definitions without enabling modes or changing test buffers."
   (when emacs-info
     (let* ((modes (llm-test--decision-named-commands (concat setup "\n" test)))
            (code
-            `(let ((modes ',modes) commands keys docs)
+            `(let ((modes ',modes) commands keys docs details)
                (dolist (mode modes)
                  (when (autoloadp (symbol-function mode))
                    (autoload-do-load (symbol-function mode) mode))
@@ -1349,11 +1364,32 @@ Load mode definitions without enabling modes or changing test buffers."
                                      "mouse\\|wheel\\|drag\\|menu\\|tool-bar" key)
                               (push key keys)
                               (push (symbol-name binding) commands)
+                              (unless (assq binding details)
+                                (let ((doc (or (documentation binding) ""))
+                                      (position 0) related)
+                                  (while (and (< (length related) 3)
+                                              (string-match
+                                               "‘\\([[:alnum:]-]+\\)’"
+                                               doc position))
+                                    (let ((name (match-string 1 doc)))
+                                      (setq position (match-end 0))
+                                      (when (fboundp (intern-soft name))
+                                        (push
+                                         (format "%s: %s" name
+                                                 (truncate-string-to-width
+                                                  (or (documentation
+                                                       (intern name)) "") 600))
+                                         related))))
+                                  (push (cons binding
+                                              (concat doc "\nReferenced help:\n"
+                                                      (mapconcat #'identity
+                                                                 related "\n")))
+                                        details)))
                               (unless (eq map (current-global-map))
                                 (push (format "%s -> %s: %s" key binding
-                                              (truncate-string-to-width
-                                               (or (documentation binding) "")
-                                               1000)) docs))))))
+                                              (car (split-string
+                                                    (or (documentation binding)
+                                                        "") "\n"))) docs))))))
                       (cdr entry)))))
                ;; M-x also accepts interactive commands without key bindings.
                (mapatoms (lambda (symbol)
@@ -1365,8 +1401,46 @@ Load mode definitions without enabling modes or changing test buffers."
                                     (cl-loop for code from 32 to 126
                                              collect
                                              (key-description (vector code)))))
+                     :details details
                      :docs (mapconcat #'identity (delete-dups docs) "\n")))))
-      (read (llm-test--eval-in-emacs emacs-info (prin1-to-string code))))))
+      (let* ((reference (read (llm-test--eval-in-emacs
+                              emacs-info (prin1-to-string code))))
+             (query (llm-test--help-words (concat setup " " test)))
+             (ignored (append '("mode")
+                              (mapcar (lambda (m)
+                                        (car (split-string (symbol-name m) "-")))
+                                      modes)))
+             (query (seq-difference query ignored))
+             (ranked
+              (sort (mapcar
+                     (lambda (entry)
+                       (let* ((name (symbol-name (car entry)))
+                              (first (car (split-string (cdr entry) "\n")))
+                              (score (+ (* 4 (length
+                                              (seq-intersection
+                                               query (llm-test--help-words name))))
+                                        (length (seq-intersection
+                                                 query (llm-test--help-words
+                                                        first))))))
+                         (list score name (cdr entry))))
+                     (plist-get reference :details))
+                    (lambda (a b) (> (car a) (car b)))))
+             (help (mapconcat
+                    (lambda (entry)
+                      (format "%s:\n%s" (nth 1 entry)
+                              (truncate-string-to-width (nth 2 entry) 1200)))
+                    (seq-take (seq-filter (lambda (e) (> (car e) 0)) ranked) 12)
+                    "\n\n")))
+        (setf (plist-get reference :docs)
+              (concat (plist-get reference :docs)
+                      "\n\nRelevant native help:\n" help))
+        reference))))
+
+(defun llm-test--help-words (text)
+  "Return distinct informative words from TEXT for native help retrieval."
+  (delete-dups
+   (seq-filter (lambda (word) (> (length word) 2))
+               (split-string (downcase text) "[^[:alnum:]]+" t))))
 
 (defun llm-test--audit-action-plan (provider setup test plan)
   "Find clear requirement defects in PLAN before running SETUP and TEST.
@@ -1470,7 +1544,11 @@ An ambiguous audit still requires checks during execution."
             "and point-min/max: matching bounds mean the accessible buffer is "
             "fully visible. Lines include hard newline characters but no "
             "newline for visual wraps. Use that evidence directly in checks; "
-            "do not navigate to prove facts already visible in the frame.")
+            "do not navigate to prove facts already visible in the frame. "
+            "Commands may ask for single-key answers in the echo area without "
+            "opening a minibuffer. The frame's input-request describes these "
+            "prompts. Do not require an active minibuffer for a single-key "
+            "confirmation; plan a key response.")
            :response-format schema
            :temperature 0
            :max-tokens 4000))
@@ -1881,7 +1959,9 @@ Return a test result on a confident verdict, or nil to use chat."
   "The frame is the current observation. Window lines are visible display text. \
 A newline character at the end of an entry is a hard buffer newline; entries \
 without it indicate visual wrapping. Point is a character offset. The active \
-minibuffer reports its prompt and literal input. Older observations in the \
+minibuffer reports its prompt and literal input. An input-request describes a \
+single-key prompt, such as a confirmation, even without an active minibuffer. \
+Its prompt is the echo-area text while the command waits for a key. Older observations in the \
 history do not describe the current frame. Verify only facts with evidence; \
 absence of evidence is not an observed contradiction. The key-bindings field \
 reports how the procedure's keys are routed in the current context, including \
@@ -1922,6 +2002,7 @@ the lines array then provides complete evidence about hard newlines and wrapping
              (frame (json-parse-string state :object-type 'alist
                                        :false-object nil :null-object nil))
              (active (alist-get 'active (alist-get 'minibuffer frame)))
+             (key-request (alist-get 'input-request frame))
              (stage (nth stage-index stages))
              (catalog (plist-get stage :actions))
              (operations (seq-filter
@@ -1933,7 +2014,8 @@ the lines array then provides complete evidence about hard newlines and wrapping
              (applicable
               (and next (pcase (car next)
                           ('minibuffer-input active)
-                          ((or 'buffer-input 'command) (not active))
+                          ((or 'buffer-input 'command)
+                           (not (or active key-request)))
                           (_ t))))
              (choices
               (if next

@@ -260,3 +260,22 @@ characters) and test Gemma 31B thinking on the negative and metadata workflows.
 Org's own org-todo help describes its ordinary non-prompting state cycle. This
 is generic help retrieval, not an Org-specific execution rule. Compare latency
 and fallback behavior before committing to thinking for all plans.
+
+Experiment 12 result: neither broader task succeeded. Tags were entered with a
+space separator; completion rang the bell and fallback looped. Query-replace
+correctly reached its single-key question, but the planned assertion incorrectly
+required an active minibuffer. The current-message observation was nil in the
+daemon even though query-replace had emitted an echo prompt. Traces:
+`quality/runs/broader/`.
+
+## Experiment 14: relevant native help and single-key prompt observations
+
+Hypothesis: retrieve full help for commands ranked by overlap with the scenario,
+keeping the complete concise key reference but avoiding 22K-token documentation
+dumps. Include bounded referenced help, which explains input formats that an
+interactive command's short description omits. Observe read-event's user-facing
+prompt while it waits, preserving the last emitted echo message when
+current-message is nil in a daemon. Expose this as input-request; do not confuse
+it with a minibuffer or invent a command-specific state reader. Keep ordinary
+Gemma planning without thinking for latency. Target all eight workflows correct
+and no runtime fallback.
