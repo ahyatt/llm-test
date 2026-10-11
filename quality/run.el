@@ -31,7 +31,9 @@
 (defun llm-test-quality-count-decision (fn &rest args)
   "Count calls to decision FN with ARGS."
   (cl-incf llm-test-quality-decision-calls)
-  (apply fn args))
+  (let ((result (apply fn args)))
+    (llm-test--log "[Decision API result] %S" result)
+    result))
 
 (advice-add 'llm-chat-async :around #'llm-test-quality-count-chat)
 (advice-add 'llm-decide :around #'llm-test-quality-count-decision)
@@ -87,7 +89,12 @@
            (buffer-string)) :object-type 'plist))
        (llm-test-provider
         (make-llm-openrouter :key (plist-get credentials :openrouter)
-                             :chat-model "google/gemma-4-26b-a4b-it"))
+                             :chat-model "google/gemma-4-26b-a4b-it"
+                             :default-chat-non-standard-params
+                             (when (getenv "LLM_TEST_QUALITY_REASONING")
+                               '(("reasoning" . ((enabled . t)))
+                                 ("provider" . ((require_parameters . t)
+                                                (sort . "throughput")))))))
        (llm-test-planner-provider llm-test-provider)
        (llm-test-decision-provider
         (make-llm-typesafe :key (plist-get credentials :typesafe)))
@@ -112,8 +119,10 @@
           (let* ((result (llm-test--run-test
                           llm-test-provider info (llm-test-group-setup group) spec))
                  (elapsed (- (float-time) start))
-                 (oracle (llm-test-quality-oracle
-                          (llm-test-group-name group) index info))
+                 (oracle (condition-case nil
+                             (llm-test-quality-oracle
+                              (llm-test-group-name group) index info)
+                           (error nil)))
                  (passed (and (llm-test-result-passed-p result) t))
                  (expected-failure (and (llm-test-spec-expected-failure spec) t)))
             (setq record

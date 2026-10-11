@@ -18,6 +18,7 @@ parser = argparse.ArgumentParser(__doc__)
 parser.add_argument("label")
 parser.add_argument("--repeats", type=int, default=1)
 parser.add_argument("--case", type=int, action="append", help="Case number, 1..6")
+parser.add_argument("--reasoning", action="store_true")
 parser.add_argument("--credentials", required=True, type=Path)
 parser.add_argument("--llm-directory", required=True, type=Path)
 parser.add_argument("--output", type=Path, default=ROOT / "quality" / "runs")
@@ -48,6 +49,8 @@ for repeat in range(1, args.repeats + 1):
                    LLM_TEST_QUALITY_INDEX=str(index),
                    LLM_TEST_QUALITY_PROCESS=str(prefix) + ".process.json",
                    LLM_TEST_QUALITY_LLM_LOG=str(prefix) + ".llm.log")
+        if args.reasoning:
+            env["LLM_TEST_QUALITY_REASONING"] = "true"
         started = time.monotonic()
         with open(str(prefix) + ".stdout.log", "w") as log:
             try:

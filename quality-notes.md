@@ -120,6 +120,24 @@ and runtime chat fallback. The decision model also sees numbered, completed,
 next, and pending operation occurrences so legitimate repeated commands are
 unambiguous. Planner calls and fallback chat calls are counted separately.
 
+Pilot result (visual, Ido, TODO): 0/3 correct, no runtime fallback. The audit
+correctly rejected visual drafts containing a forbidden trailing newline.
+The planner's revised Ido procedure looked complete, but the audit rejected it
+at low confidence. TODO was accepted, but `org-beginning-of-line` was incorrectly
+described as moving to the beginning of the buffer; the runner honestly failed
+when the wrong task became DONE. Traces: `quality/runs/audited/`.
+
+## Experiment 5: Gemma reasoning and structured-output routing
+
+Hypothesis: the same Gemma model with reasoning explicitly enabled and an
+OpenRouter route requiring supported request parameters will follow constraints
+more consistently. Prefer throughput for these initial planning requests.
+This is provider configuration, not a task-specific runtime workaround.
+OpenRouter documents [configurable Gemma thinking and structured output](https://openrouter.ai/google/gemma-4-26b-a4b-it)
+and [reasoning controls](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens).
+Inspect full decision probabilities to distinguish ambiguity from low confidence
+in a selected category. No confidence thresholds were lowered.
+
 ## Lessons
 
 Pending measurements.
