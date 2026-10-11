@@ -1376,6 +1376,8 @@ PRESERVE-ACTIONS keeps repeated operations."
 			 (or (not (equal kind "key"))
                              (condition-case nil (kbd value) (error nil))))
               (error "Invalid planned action: %S" item))
+            (when (equal kind "key")
+              (setq value (key-description (kbd value))))
             (push (list (intern kind)
 			(if (equal kind "command") (intern value) value)
 			description) actions)))
@@ -1602,6 +1604,20 @@ subsequent work. Otherwise let the decision model complete the entire
 interaction and judge the requested outcome. Instructions must preserve every
 explicitly requested action and then/before/after dependency. A goal being
 visibly true is insufficient if its requested actions have not happened.
+
+Do not create milestones for anticipated prompt opening, match highlights,
+line positioning, or other intermediate route details unless the original test
+explicitly asks to verify them. Put the entire interaction leading to a requested
+outcome in that goal. For example, typing text, navigating, replacing, and
+answering prompts belong together when the test only verifies the final text.
+The setup goal must include evidence that all requested setup operations happened,
+not merely a current buffer or mode that can be reached while skipping them.
+
+Emacs navigation: M-< is beginning-of-buffer; M-> is end-of-buffer. C-n and C-p
+move one line; C-a and C-e move within a line. A known logical line can use
+goto-line with a numeric minibuffer reply. RET confirms, TAB completes, C-g
+aborts. Use Emacs kbd spelling RET, not Enter. Never invent numeric prefixes as
+navigation: M-0 is a digit argument, not beginning-of-buffer.
 
 Actions are useful alternatives, not mandatory scripts. Include ordinary
 routes and the literal strings needed for them. Keep prerequisites before
@@ -2594,6 +2610,15 @@ Only returns proposals: chat never executes operations or changes assertions."
         (cons 'minibuffer (alist-get 'minibuffer frame))
         (cons 'input-request (alist-get 'input-request frame))))
 
+(defun llm-test--free-operation-ledger (suggestions executed)
+  "Annotate SUGGESTIONS with actual occurrence counts in EXECUTED actions."
+  (mapconcat
+   (lambda (action)
+     (format "%S -- executed %d times"
+             action
+             (cl-count (seq-take action 2) executed :test #'equal)))
+   (seq-remove (lambda (a) (eq (car a) 'verify)) suggestions) "\n"))
+
 (defun llm-test--run-free-decision-test
     (provider emacs-info setup test plan)
   "Let PROVIDER pursue PLAN goals freely through EMACS-INFO.
@@ -2603,7 +2628,7 @@ Requests missing choices from chat without exposing execution tools."
                                append (plist-get stage :actions)))
          (pool nil)
          (stage-index 0) (check-index 0) (step 0) (extensions 0)
-         (history nil) (seen nil) (last-observation nil)
+         (history nil) (executed nil) (seen nil) (last-observation nil)
          (last-state nil) (result nil)
          (print-escape-newlines t))
     (llm-test--eval-in-emacs
@@ -2652,10 +2677,11 @@ Requests missing choices from chat without exposing execution tools."
                         (1+ stage-index) observation) history))
         (setq last-observation observation last-state state)
         (let* ((context
-                (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations (alternatives, not a fixed script):\n%S\nPast actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nCURRENT assertion: %s\nCURRENT frame:\n%s"
+                (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations with ACTUAL execution counts (alternatives, not a fixed script):\n%s\nPast EXECUTED actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nCURRENT assertion: %s\nCURRENT frame:\n%s"
                         llm-test--decision-observation-guide setup test
                         (plist-get plan :instructions)
-                        (plist-get stage :actions)
+                        (llm-test--free-operation-ledger
+                         (plist-get stage :actions) executed)
                         (mapconcat #'identity (reverse history) "\n")
                         (1+ stage-index) (length stages) (plist-get stage :goal)
                         (cadr check) state))
@@ -2663,6 +2689,12 @@ Requests missing choices from chat without exposing execution tools."
                 (llm-decide
                  provider
                  (list
+                  (make-llm-question-bool
+                   :name 'requirements
+                   :instructions
+                   "Have the explicit original setup/actions prerequisite to the CURRENT goal and CURRENT assertion actually completed, according to the executed-action ledger and observed history? Judge only this goal and earlier prerequisites, not operations belonging to later goals. Equivalent routes count unless an exact key was requested. An end state alone cannot prove omitted required operations; verify actual execution."
+                   :true-description "All required current-goal operations and prerequisites have actually completed"
+                   :false-description "A required current-goal operation or prerequisite is still missing")
                   (make-llm-question-choice
                    :name 'verdict
                    :choices
@@ -2671,15 +2703,18 @@ Requests missing choices from chat without exposing execution tools."
                                       (cadr check)))
                      (continue . "Continue acting: required operations or evidence are still missing"))
                    :instructions
-                   "Judge the CURRENT assertion using current and recorded observations. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction AFTER the intended required actions have actually completed. Selecting the wrong navigation target is an unfinished operation, not a completed selection of the requested target: Continue and recover. A missing positive outcome while permitted work or recovery remains is Continue. Preserve deliberately false assertions after their correct operations; do not edit text to force them true. Suggested operations may be replaced by equivalent user actions, but every explicitly requested operation must happen. Never change a false assertion to make it pass.")
+                   "Judge ONLY the CURRENT assertion and CURRENT goal using current and recorded observations. Later goals do not need to be completed before this intermediate assertion; do not perform later-goal operations while checking it. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction AFTER the intended required actions have actually completed. Selecting the wrong navigation target is an unfinished operation, not a completed selection of the requested target: Continue and recover. A missing positive outcome while permitted work or recovery remains is Continue. Preserve deliberately false assertions after their correct operations; do not edit text to force them true. Suggested operations may be replaced by equivalent user actions, but every explicitly requested operation must happen. Never change a false assertion to make it pass.")
                   (make-llm-question-choice
                    :name 'action :choices choices
                    :instructions
                    "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Suggestions are not a fixed sequence, but normally complete their prerequisites before later actions. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. Before a row-, heading-, or selection-dependent command, compare point-line-text with the requested target. Navigate when the cursor is on another item; do not activate the wrong row. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing."))
                  context))
+               (requirements (alist-get 'requirements answers))
                (verdict (alist-get 'verdict answers))
                (answer
-                (if (and (llm-decision-choice-p verdict)
+                (if (and (llm-decision-bool-p requirements)
+                         (>= (llm-decision-bool-confidence requirements) 0.8)
+                         (llm-decision-choice-p verdict)
                          (memq (llm-decision-choice-choice verdict) '(verify fail))
                          (>= (llm-decision-choice-confidence verdict)
                              llm-test-decision-min-confidence))
@@ -2732,6 +2767,7 @@ Requests missing choices from chat without exposing execution tools."
                (push (list stage-index observation (seq-take action 2)) seen)
                (condition-case err
                    (let ((outcome (llm-test--decision-act emacs-info action)))
+                     (push (seq-take action 2) executed)
                      (push (format "Action %S => %s" action outcome) history)
                      (llm-test--log "[Free decision action] %S => %s" action outcome)
                      (sit-for 0.1))

@@ -172,7 +172,9 @@ function concatenates them into a single string."
               ((symbol-function 'llm-decide)
                (lambda (_ _ _)
                  (cl-incf calls)
-                 (list (cons 'verdict
+                 (list (cons 'requirements
+                             (make-llm-decision-bool :confidence 0.95))
+                       (cons 'verdict
                              (make-llm-decision-choice
                               :choice (if (= calls 1) 'continue 'verify)
                               :confidence 0.95))
@@ -262,8 +264,10 @@ function concatenates them into a single string."
                  (when (= calls 2)
                    (should (string-match-p
                             "EXACT literal \"observed-value\""
-                            (cdar (llm-question-choice-choices (cadr questions))))))
-                 (list (cons 'verdict
+                            (cdar (llm-question-choice-choices (nth 2 questions))))))
+                 (list (cons 'requirements
+                             (make-llm-decision-bool :confidence 0.95))
+                       (cons 'verdict
                              (make-llm-decision-choice
                               :choice (if typed 'verify 'continue) :confidence 0.95))
                        (cons 'action

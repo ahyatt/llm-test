@@ -721,3 +721,19 @@ semantics to decision and extension guidance and put the current frame last in
 extension context. This targets the recorded token failure where chat proposed
 C-g as input clearing, then copied a value that was invalidated by reopening the
 panel. Confirm all thirteen workflows twice with fresh plans and Emacs.
+
+F7 result: 5/6 correct. Both token runs used one expansion and both negative
+assertions failed correctly after the requested edit. One Buffer Menu draft
+used Enter instead of RET and exhausted initial repair. The full F8 confirmation
+then exposed omitted setup actions and premature future-goal actions, as well
+as unnecessary intermediate route checks despite broad-goal guidance.
+
+## F9: explicit operation evidence and current-goal prerequisites
+
+Hypothesis: distinguish goal truth from completion of the requested operations.
+Supply a concise actual-execution ledger alongside observations. Ask a separate
+requirements boolean in the same decision call; allow Verify/Fail only after
+current-goal prerequisites have completed, never requiring future goals first.
+Keep freedom to use equivalent routes. Reinforce outcome-based planning and native
+navigation spelling, canonicalize physically equivalent key notation (C-m/RET),
+and count/time runtime expansions separately from initial planning.
