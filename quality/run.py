@@ -24,7 +24,7 @@ parser.add_argument("--case", type=int, action="append", help="Case number, 1..1
 parser.add_argument("--reasoning", action="store_true")
 parser.add_argument("--routing", choices=["throughput", "latency"],
                     default="throughput")
-parser.add_argument("--model", default="google/gemma-4-26b-a4b-it")
+parser.add_argument("--model", default="google/gemma-4-31b-it")
 parser.add_argument("--credentials", required=True, type=Path)
 parser.add_argument("--llm-directory", required=True, type=Path)
 parser.add_argument("--output", type=Path, default=ROOT / "quality" / "runs")

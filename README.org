@@ -58,6 +58,7 @@ and separate assertions about the result. Operations have four kinds:
 a new buffer requires ~switch-to-buffer~, literal minibuffer input, then ~RET~.
 Repeated operations are preserved as distinct occurrences. Conditional prompt
 responses can be explicitly optional; other operations execute once in order.
+Keys declare their input context: buffer, minibuffer, or a single-key prompt.
 Plans are limited to 60 operations and assertions in total.
 
 The planner requests JSON Schema output with an enum for operation kinds.
@@ -67,7 +68,8 @@ It cannot generate Lisp evaluation actions. The planner provider must advertise
 ~json-response~. Set ~llm-test-planner-provider~ or
 ~LLM_TEST_PLANNER_PROVIDER_ELISP~ to select a separate planning model.
 
-Before execution, the decision provider audits assertion fidelity and coverage
+Before execution, the decision provider audits assertion fidelity, coverage,
+explicit ordering dependencies, and documented command behavior
 against the original YAML. A clear defect permits one initial plan revision;
 an invalid or rejected plan fails clearly. It does not silently switch to an
 unplanned agent.
@@ -75,7 +77,7 @@ unplanned agent.
 During execution, the decision provider sees the current frame, instructions,
 ordered operations, and the complete action and judgment history. It chooses
 the next operation, skips an explicitly optional response when its condition
-is absent, or requests chat assistance. After each milestone, it chooses among
+is absent, or requests chat assistance. After each milestone, it checks one assertion at a time, choosing among
 Verify, Fail, and unavailable evidence. A Verify is one judgment; it is not
 followed by a second, potentially contradictory boolean judgment. Once every
 planned assertion passes, the run succeeds. A Fail ends the run. Low confidence,
@@ -84,7 +86,11 @@ the chat agent, with all previous actions and judgments included.
 
 Frame observations include visible buffer bounds, planned key bindings in the
 selected buffer, and active modes, including explicitly planned global modes.
-These help distinguish incomplete observations from actual contradictions.
+They also include visible completion candidates, cursor lines, highlights, and
+single-key prompts. Timed display polling is allowed to settle before observing.
+Changed prompt/input observations remain in history after a prompt closes, so
+intermediate checks can use the evidence actually observed. These help
+distinguish incomplete observations from actual contradictions.
 
 Use ~LLM_TEST_DEBUG=file~ to retain the generated plan, audit, every decision
 and confidence, executed actions, frames, and verification judgments. Each run
@@ -109,7 +115,8 @@ On each iteration the agent may call any of these tools:
   immediately.
 - *type-text* -- Type literal text into the current buffer at point.  Use this
   for entering sentences, paragraphs, or any strings where spaces and special
-  characters should be preserved exactly as-is.
+  characters should be preserved exactly as-is. Minibuffer text is pasted with
+  native yank so completion keybindings cannot reinterpret literal spaces.
 - *run-command* -- Run an Emacs interactive command by name (e.g.
   ~run-command "save-buffer"~).  This is more reliable than typing ~M-x~ via
   ~send-keys~ since it avoids minibuffer completion issues.
@@ -307,7 +314,8 @@ python3 quality/run.py trial --model google/gemma-4-31b-it \
 #+end_src
 
 Use ~--repeats~ for repeated measurements, ~--case~ for a focused scenario,
-and ~--reasoning~ to compare thinking with the same model. Each scenario starts
+~--routing latency~ to compare provider routing, and ~--reasoning~ to compare
+thinking with the same model. Each scenario starts
 a fresh Emacs. The harness limits a run to 150 seconds, counts timeouts as
 failures, and cleans up its test daemon. Logs contain test text and provider
 responses: inspect them before sharing.

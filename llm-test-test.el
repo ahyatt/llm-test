@@ -136,6 +136,44 @@ function concatenates them into a single string."
         (should (= (length contexts) 4))
                (should (string-match-p "Verify.*Alpha visible" (car contexts)))))))
 
+(ert-deftest llm-test-stage-retains-dismissed-prompt-evidence ()
+  "Verification retains observed input after confirming closes the prompt."
+  (let ((closed nil) (calls 0))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
+               (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_)
+                 (if closed
+                     "{\"minibuffer\":{\"active\":false}}"
+                   "{\"minibuffer\":{\"active\":true,\"input\":\"completed-name\"}}")))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ _) (setq closed t) "confirmed"))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-decide)
+               (lambda (_ _ context)
+                 (cl-incf calls)
+                 (when closed
+                   (should (string-match-p
+                            "after operation 0: observed minibuffer.*completed-name"
+                            context))
+                   (should (string-match-p
+                            (regexp-quote
+                             "CURRENT frame:\n{\"minibuffer\":{\"active\":false}}")
+                            context)))
+                 (list (cons 'action
+                             (make-llm-decision-choice
+                              :choice (if closed 'v0 'execute)
+                              :confidence 0.95))))))
+      (should
+       (llm-test-result-passed-p
+        (llm-test--run-decision-test
+         nil nil "" ""
+         '(:instructions "Confirm and inspect prior completion"
+           :stages ((:goal "Completion confirmed"
+                     :actions ((key "RET" "Confirm" nil "minibuffer")
+                               (verify "Input was completed" "Check" nil))))))))
+      (should (= calls 2)))))
+
 (ert-deftest llm-test-stage-verification-choices-are-exclusive ()
   "Simultaneously true assertions must not compete for selection confidence."
   (let ((calls 0))

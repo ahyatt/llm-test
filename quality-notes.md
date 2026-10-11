@@ -54,19 +54,24 @@ and deadlines, query-replace, two Fido completion workflows, and undo.
 | 18: literal-paste | `5b2cd29` | 4/4 | 1/4 | 10.3 |
 | 19: visible-highlights | `eaafbdf` | 1/1 | 0/1 | 9.5 |
 | 20: confirmation | `056d857` | 22/22 | 6/22 | 11.8 |
-| 21: exclusive-checks | `ffd6cf1` | 19/19 | 0/19 | 11.9 |
+| 21: exclusive-checks | `ffd6cf1` | 20/22 | 0/22 | 12.2 |
+| 22: settled-observations | `8ac08a6` | 22/22 | 3/22 | 16.8 |
+| 23: latency-routing-fixed | `25747d6` | 6/6 | 0/6 | 17.4 |
+| 24: transient-evidence | `8a737e1` | 6/6 | 0/6 | 16.2 |
+| 25: final-confirmation | `8a737e1` | 22/22 | 0/22 | 16.6 |
 
 Timeouts count as incorrect. For timeout records without API counters, fallback
 presence is recovered from the retained chat-call trace. Experiment 7's Ido
 oracle incorrectly rejected a truthy buffer value; experiment 8's checklist
 oracle was sensitive to harmless indentation. Keep these original measurements
 visible rather than silently relabeling them. Integration pilots `milestones`,
-`reasoning`, and `typed-context` are invalid implementation/configuration runs,
+`reasoning`, `typed-context`, and `latency-routing` are invalid implementation/configuration runs,
 excluded from the quality table and preserved in the log archive.
 
 The commit column identifies the implementation experiment. Early runs sometimes
-used a working draft; their exact source snapshots and hashes are preserved.
-[[quality/measurements.json](quality/measurements.json)] contains portable per-run
+used a working draft. Where available, recorded source hashes and snapshots
+identify the exact draft; the earliest runs have only the experiment commit.
+[quality/measurements.json](quality/measurements.json) contains portable per-run
 metrics and source hashes. Later confirmation runs also snapshot the harness and
 YAML, and record the actual model and Emacs version.
 
@@ -204,7 +209,6 @@ phase of the 26B A4B variant. Keep supported-parameter/throughput routing and
 the same generic runtime. Observe all planned mode commands through their native
 mode variables, rather than assuming `minor-mode-list` covers global modes.
 Record actual response provider and token usage in debug traces.
-
 
 ## Experiment 8: native keyboard schema and complete visible bounds
 
@@ -414,7 +418,6 @@ arithmetic checks. The confirmation run so far is correct on every completed
 case, but its fallback rate is above target; these changes address the observed
 causes, not the numerical threshold.
 
-
 Experiment 20 result: 22/22 correct, 6/22 chat fallbacks, median 11.8 seconds.
 All eleven workflows were independently checked twice. The remaining fallbacks
 came from the visual plan's additional ambiguous assertion, competing true
@@ -440,6 +443,11 @@ its checks; request the existing bounded initial revision. Do not automatically
 execute omitted setup behind the model's back. Target all eleven cases correct
 in two fresh repetitions, no false passes, and near-zero chat fallback.
 
+Experiment 22 result: 22/22 correct, 3/22 runs with fallback, median 16.8
+seconds. Both repetitions passed independent checks. Remaining Fido fallbacks
+exposed reversed setup ordering and checks performed after a transient prompt
+closed. Traces: `quality/runs/settled-observations/`.
+
 ## Experiment 23: planning provider latency routing
 
 Hypothesis: short structured plans are sensitive to time to first token.
@@ -456,6 +464,11 @@ label recorded latency but a failed harness edit left the actual request at
 throughput. Preserve it separately and rerun as `latency-routing-fixed`; do not
 use the mislabeled pilot to estimate latency routing.
 
+Experiment 23 result: 6/6 correct, no fallback, median 17.4 seconds with latency
+routing. This pilot does not establish a speed advantage over throughput;
+provider variability and fresh planner outputs confound the comparison. Retain
+throughput as the default. Traces: `quality/runs/latency-routing-fixed/`.
+
 ## Experiment 24: explicit ordering and retained transient UI evidence
 
 Hypothesis: audit explicit then/before/after dependencies before executing.
@@ -470,3 +483,103 @@ Verified intermediate facts may be supported by their recorded observation,
 without pretending that an old prompt is the current frame. Full frame snapshots
 still remain in debug logs. Target both Fido workflows without fallback while
 preserving the prior accuracy.
+
+
+Experiment 24 result: 6/6 correct, no fallback, median 16.2 seconds. Each Fido
+workflow and undo ran twice from fresh Emacs and a fresh plan. The transient
+observations let checks refer to completed minibuffer input after RET. The
+ordering audit and planner instructions preserve the explicit setup dependency.
+Traces: `quality/runs/transient-evidence/`.
+
+## Experiment 25: final repeated confirmation
+
+Freeze the agent and run all eleven workflows twice. Keep all failures and
+fallbacks in the measurement denominator. Require independent correctness on
+both repetitions, at most 5% runtime chat fallback, and median below 20 seconds.
+This is a confirmation of the combined approach, not an isolated causal estimate
+for any one change.
+
+Experiment 25 result: **22/22 correct, 0/22 runtime chat fallbacks, median
+16.6 seconds**, range 9.3–29.9 seconds. All eleven tasks passed independent
+checks on both repetitions, including the deliberately false assertion. No
+agent false pass was accepted. The initial planning model remained Gemma 31B
+without thinking; the decision model remained jev-latest. Traces and complete
+provider conversations: `quality/runs/final-confirmation/`.
+
+Median initial planning (including bounded revisions): 12.5 seconds. Median
+aggregate decision API time (including the initial audit): 3.9 seconds.
+These medians are computed separately and need not sum to the total median.
+The first six baseline workflows alone had a final median of 14.5 seconds.
+Baseline was 3/6 correct and 3/6 runs needed fallback, with median 16.6 seconds.
+The main gain is correctness and avoiding chat recovery while extending coverage;
+this is not a clean isolated speed comparison between identical systems.
+
+| Workflow | Correct / runs | Median seconds | Median planning | Median decision API |
+|---|---:|---:|---:|---:|
+| Visual wrapping | 2/2 | 11.2 | 8.2 | 2.2 |
+| Ido switching | 2/2 | 21.0 | 14.0 | 5.0 |
+| Org TODO | 2/2 | 13.9 | 8.8 | 3.5 |
+| Org subtree movement | 2/2 | 15.1 | 9.3 | 3.8 |
+| Org checkboxes | 2/2 | 18.2 | 11.0 | 5.0 |
+| Negative TODO assertion | 2/2 | 13.3 | 9.3 | 2.8 |
+| Org tags/deadline | 2/2 | 12.7 | 7.1 | 3.8 |
+| Query replace | 2/2 | 20.5 | 14.9 | 4.0 |
+| Fido partial selection | 2/2 | 24.8 | 17.5 | 5.3 |
+| Fido TAB completion | 2/2 | 28.8 | 21.0 | 5.2 |
+| Undo | 2/2 | 16.2 | 13.1 | 2.3 |
+
+## Lessons
+
+- A finite action list still needs a procedure. Preserve repeated operations,
+  explicit ordering, input context, and intermediate assertions. Deduplicating
+  repeated commands or judging every assertion only at the final state loses
+  the requested interaction.
+- Native help is useful planning evidence. Retrieve relevant command docs with
+  a bounded budget rather than asking the model to invent keys or infer prompt
+  formats. A simple action-kind enum plus native validation behaved better than
+  a very large key/command enum or deeply nested schema.
+- Missing observations caused avoidable handoffs and premature failures.
+  Completion candidates, highlighted matches, active global modes, cursor lines,
+  and real single-key prompts are user-visible evidence. Timed anonymous input
+  polling is display work, not a question requiring a reply.
+- Keep observed intermediate evidence. A closed minibuffer does not invalidate
+  its previously observed completed input. Identify historical observations
+  clearly and put the current milestone and current frame last in the context.
+- Selection confidence is not the same as assertion truth. Several true Verify
+  options divided probability mass. Checking one assertion at a time resolved
+  that problem without lowering the confidence threshold.
+- Literal text and key commands need separate execution paths. In a completion
+  minibuffer, keyboard-macro spaces can invoke completion. Native yank preserves
+  the planned string while still using an ordinary user operation. Buffer typing
+  continues to exercise normal editing and auto-fill behavior.
+- An agent pass is insufficient evidence of fidelity. Independent checks caught
+  an undo run that omitted text-mode, a negative test that failed before the
+  requested edit, and some incorrect final states. The checks never steer the
+  agent; they measure it afterward.
+- Thinking was not a useful default here. Some Gemma thinking runs consumed the
+  response budget without producing a plan. Gemma 31B without thinking was more
+  useful in this sample, with bounded initial repair for defective plans.
+- Runtime Elisp is no longer available, including in fallback chat. Required
+  programmatic setup belongs in registration init-forms. The controller uses
+  Elisp internally to observe and schedule normal user operations; it does not
+  expose arbitrary evaluation to the agent.
+
+## Limits
+
+These are local experiments on Emacs 29.4 with one planner and decision model.
+The model, observation format, controller, and some scenario wording changed
+between baseline and confirmation; the measured improvement belongs to their
+combination. Two repetitions per case are evidence of progress, not a general
+reliability guarantee. Final-state independent oracles do not independently
+prove every intermediate UI assertion; retained traces supply those observations
+and the model still judges them. Hidden or transformed content can remain
+unavailable. Other YAML scenarios and other Emacs versions remain unmeasured.
+
+Compilation and focused regression checks are separate from these real-provider
+runs. Lint retains one deprecated-cl warning: the development llm dependency's
+chat tool dispatcher uses legacy incf, so fallback loads its compatibility
+package when needed. The sibling llm source was left untouched.
+
+Final verification: 66/66 focused ERT tests passed; byte compilation was clean;
+doc and regexp lint were clean, with the compatibility warning described above.
+The artifact scan found no credential values in saved conversations or metrics.
