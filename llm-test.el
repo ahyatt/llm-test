@@ -392,6 +392,40 @@ The YAML should contain a single group document with keys:
                         lines)))))
           (nreverse lines))))))
 
+(defun llm-test--window-point-state (w)
+  (with-current-buffer (window-buffer w)
+    (save-excursion
+      (goto-char (window-point w))
+      (list :point (point) :point-line (line-number-at-pos)
+            :point-column (current-column)
+            :point-line-text
+            (when (<= (window-start w) (point) (window-end w t))
+              (llm-test--window-contents-range
+               w (max (window-start w) (line-beginning-position))
+               (min (window-end w t) (line-end-position))))))))
+
+(defun llm-test--window-highlights (w)
+  (with-current-buffer (window-buffer w)
+    (vconcat
+     (cl-loop for overlay in (overlays-in (window-start w) (window-end w t))
+              for face = (overlay-get overlay 'face)
+              when (and face (not (overlay-get overlay 'invisible)))
+              collect
+              (let ((start (max (window-start w) (overlay-start overlay)))
+                    (end (min (window-end w t) (overlay-end overlay))))
+                (list :start start :end end :face (format \"%s\" face)
+                      :text (llm-test--window-contents-range w start end)))))))
+
+(defun llm-test--window-display-transformed-p (w)
+  (with-current-buffer (window-buffer w)
+    (let ((start (window-start w)) (end (window-end w t)))
+      (and (or (text-property-not-all start end 'display nil)
+               (text-property-not-all start end 'invisible nil)
+               (cl-some (lambda (overlay)
+                          (or (overlay-get overlay 'display)
+                              (overlay-get overlay 'invisible)))
+                        (overlays-in start end))) t))))
+
 (defun llm-test--capture-frame-state ()
   (redisplay t)
   (let* ((wins (window-list nil 'no-minibuf))
@@ -426,23 +460,15 @@ The YAML should contain a single group document with keys:
                                                    (delete-dups
                                                     (append minor-mode-list
                                                             llm-test--observed-modes))))))
-                                   :point (with-current-buffer buf (point))
-                                   :point-line (with-current-buffer buf
-                                                 (line-number-at-pos))
-                                   :point-column (with-current-buffer buf
-                                                   (current-column))
-                                   :point-line-text
-                                   (with-current-buffer buf
-                                     (when (<= (window-start w) (point)
-                                               (window-end w t))
-                                       (llm-test--window-contents-range
-                                        w (line-beginning-position)
-                                        (line-end-position))))
                                    :point-min (with-current-buffer buf (point-min))
                                    :point-max (with-current-buffer buf (point-max))
                                    :visible-start (window-start w)
                                    :visible-end (window-end w t)
+                                   :display-transformed
+                                   (llm-test--window-display-transformed-p w)
+                                   :highlights (llm-test--window-highlights w)
                                    :lines (apply #'vector (llm-test--window-lines w)))
+                             (llm-test--window-point-state w)
                              (when hdr (list :header-line hdr)))))))
           (setq win-num (1+ win-num)))))
     (let ((mini-win (active-minibuffer-window))
@@ -2046,7 +2072,11 @@ reports how the procedure's keys are routed in the current context, including \
 mode remapping; this can show a mode's effect even without a minor-mode indicator. \
 Compare visible-start/end with point-min/max to establish whether all accessible \
 buffer text is visible. When the bounds match, all accessible text is on screen; \
-the lines array then provides complete evidence about hard newlines and wrapping."
+when display-transformed is false, the lines then provide complete evidence \
+about hard newlines and wrapping. When display-transformed is true, display \
+properties or folding may hide characters; do not infer their underlying text. \
+Highlights describe visible overlay faces and their text, including selections \
+or transient matches."
   "General interpretation of decision observations.")
 
 (defun llm-test--run-stage-decision-test

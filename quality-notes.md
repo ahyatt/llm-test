@@ -336,3 +336,18 @@ When a command is waiting in read-event, omit ordinary command-map key bindings:
 query-replace interprets ! itself, while the old observation misleadingly showed
 self-insert-command. Describe this input routing generally. Also remind fallback
 chat to judge the original assertion even when failure is predicted.
+
+Experiment 18 result: Ido, negative TODO, and Org tags/deadline all completed
+correctly without fallback (13.8s, 10.3s, 10.2s). Query-replace completed through
+one chat verdict (10.3s): its plan added an unrequested highlight check, but the
+frame did not report visible highlighting. Traces: `quality/runs/literal-paste/`.
+
+## Experiment 19: visible highlights and faithful window cursor observations
+
+Hypothesis: expose visible overlay face ranges and text, so transient match
+highlighting can be judged from actual frame evidence. Do not add a query-replace
+state reader. Also mark display transformations/folding explicitly, avoiding the
+incorrect inference that a complete visible viewport always proves raw buffer
+characters. Compute cursor evidence at each window's own point and clip current
+line text to the viewport. Target query-replace without chat and preserve other
+workflows.
