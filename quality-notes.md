@@ -610,3 +610,19 @@ in the identical observed state twice removes that stagnant choice.
 Prediction: retain the eleven-workflow correctness with few extensions; broad
 catalogs and an explicit verification selection may increase decision time.
 Begin with a mixed visual/Ido/Org pilot before a repeated full comparison.
+
+F1 pilot result: 2/3 correct, no tool fallback; one runtime catalog request.
+Visual and Org checkbox tasks passed without expansion. Ido's current alpha
+input competed with literal names from all future milestones and selected it
+with confidence 0.32. The expansion then proposed M-n, a valid minibuffer
+binding rejected by a validator that used a deduplicated catalog rather than
+actual binding lookup. Preserve this failure in `quality/runs/free-pilot/`.
+
+## F2: goal-local inputs and actual binding validation
+
+Hypothesis: keep the current goal's suggested inputs plus requested additions,
+while retaining freely chosen native UI operations. Future milestone literals
+are irrelevant alternatives that unnecessarily divide selection probability.
+Validate expanded key actions with key-binding in the actual test UI, rejecting
+unbound and evaluation commands. This should fix the Ido failure without lowering
+confidence or restricting native exploration. Run all eleven tasks.

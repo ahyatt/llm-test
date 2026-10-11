@@ -136,6 +136,75 @@ function concatenates them into a single string."
         (should (= (length contexts) 4))
                (should (string-match-p "Verify.*Alpha visible" (car contexts)))))))
 
+(ert-deftest llm-test-free-catalog-filters-context-and-keeps-alternatives ()
+  "The decision agent can choose alternatives, without mistyping into a prompt."
+  (cl-letf (((symbol-function 'llm-test--decision-key-actions)
+             (lambda (_) '(("C-n" . "next-line")
+                           ("M-:" . "eval-expression")))))
+    (let* ((stage '(:actions ((command next-line "Move" nil "buffer")
+                             (buffer-input "body" "Type" nil "buffer")
+                             (minibuffer-input "reply" "Reply" nil "minibuffer")
+                             (key "y" "Confirm" nil "key-prompt"))))
+           (buffer (llm-test--free-action-catalog nil stage nil nil))
+           (mini (llm-test--free-action-catalog
+                  nil stage nil '((minibuffer . ((active . t))))))
+           (reader (llm-test--free-action-catalog
+                    nil stage nil '((input-request . "Confirm?")))))
+      (should (seq-some (lambda (a) (eq (car a) 'buffer-input)) buffer))
+      (should (seq-some (lambda (a) (equal (cadr a) "C-n")) buffer))
+      (should-not (seq-some (lambda (a) (equal (cadr a) "M-:")) buffer))
+      (should-not (seq-some (lambda (a) (eq (car a) 'buffer-input)) mini))
+      (should (seq-some (lambda (a) (eq (car a) 'minibuffer-input)) mini))
+      (should (equal reader '((key "y" "Confirm" nil "key-prompt")))))))
+
+(ert-deftest llm-test-free-agent-can-choose-later-suggestion ()
+  "A useful later suggestion can be chosen before a redundant earlier one."
+  (let ((executed nil) (calls 0))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
+               (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_) "{}"))
+              ((symbol-function 'llm-test--decision-key-actions)
+               (lambda (_) nil))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ a) (push (cadr a) executed) "typed"))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-decide)
+               (lambda (_ _ _)
+                 (cl-incf calls)
+                 (list (cons 'action
+                             (make-llm-decision-choice
+                              :choice (pcase calls (1 'a1) (2 'check) (_ 'verify))
+                              :confidence 0.95))))))
+      (should
+       (llm-test-result-passed-p
+        (llm-test--run-free-decision-test
+         nil nil "" ""
+         '(:instructions "Type wanted"
+           :stages ((:goal "Text entered"
+                     :actions ((command beginning-of-buffer "Anchor" nil "buffer")
+                               (buffer-input "wanted" "Type" nil "buffer")
+                               (verify "Wanted visible" "Check" nil))))))))
+      (should (equal executed '("wanted")))
+      (should (= calls 3)))))
+
+(ert-deftest llm-test-catalog-extension-rejects-elisp-and-assertions ()
+  "Chat catalog responses cannot add evaluation or modify verification goals."
+  (dolist (item '((:kind "command" :value "eval-expression"
+                         :description "Eval" :context "buffer")
+                 (:kind "verify" :value "Changed assertion"
+                        :description "Change" :context "buffer")
+                 (:kind "buffer-input" :value "text"
+                        :description "Missing context")))
+    (cl-letf (((symbol-function 'llm-capabilities)
+               (lambda (_) '(json-response)))
+              ((symbol-function 'llm-chat-async)
+               (lambda (_ _ success _)
+                 (funcall success (json-serialize `(:actions ,(vector item))))))
+              ((symbol-function 'llm-test--planning-reference)
+               (lambda (&rest _) '(:commands ("eval-expression")))))
+      (should-error (llm-test--extend-decision-catalog nil nil "")))))
+
 (ert-deftest llm-test-stage-retains-dismissed-prompt-evidence ()
   "Verification retains observed input after confirming closes the prompt."
   (let ((closed nil) (calls 0))

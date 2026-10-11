@@ -2410,12 +2410,19 @@ Only returns proposals: chat never executes operations or changes assertions."
                              (plist-get reference :commands))
                (error "Unknown extension command: %s" (cadr action))))
             ('key
-             (unless (or (equal (nth 4 action) "key-prompt")
-                         (member (cadr action) (plist-get reference :keys)))
-               ;; Check the active UI too: its bindings may be newly loaded.
-               (unless (assoc (cadr action)
-                              (llm-test--decision-key-actions emacs-info))
-                 (error "Unknown extension key: %s" (cadr action)))))))
+             (if (equal (nth 4 action) "key-prompt")
+                 (unless (= (length (kbd (cadr action))) 1)
+                   (error "Prompt reply must be one key"))
+               (let ((binding
+                      (read (llm-test--eval-in-emacs
+                             emacs-info
+                             (format "(let ((binding (key-binding (kbd %S))))
+                                        (and (commandp binding) binding))"
+                                     (cadr action))))))
+                 (unless (and (symbolp binding) binding
+                              (llm-test--user-command-p (symbol-name binding)))
+                   (error "Unavailable or evaluation key: %s"
+                          (cadr action))))))))
         actions))))
 
 (defun llm-test--free-action-applicable-p (action frame)
@@ -2462,8 +2469,9 @@ Only returns proposals: chat never executes operations or changes assertions."
   "Let PROVIDER pursue PLAN goals freely through EMACS-INFO.
 Requests missing choices from chat without exposing execution tools."
   (let* ((stages (plist-get plan :stages))
-         (pool (cl-loop for stage in stages
-                        append (plist-get stage :actions)))
+         (suggestions (cl-loop for stage in stages
+                               append (plist-get stage :actions)))
+         (pool nil)
          (stage-index 0) (check-index 0) (step 0) (extensions 0)
          (checking nil) (history nil) (seen nil) (last-transient nil)
          (last-state nil) (deferred-check nil) (result nil)
@@ -2471,11 +2479,11 @@ Requests missing choices from chat without exposing execution tools."
     (llm-test--eval-in-emacs
      emacs-info
      (format "(setq llm-test--observed-keys '%S llm-test--observed-modes '%S)"
-             (delete-dups (cl-loop for a in pool when (eq (car a) 'key)
+             (delete-dups (cl-loop for a in suggestions when (eq (car a) 'key)
                                   collect (cadr a)))
              (delete-dups
               (append (llm-test--decision-named-commands (concat setup "\n" test))
-                      (cl-loop for a in pool
+                      (cl-loop for a in suggestions
                                when (and (eq (car a) 'command)
                                          (string-suffix-p "-mode"
                                                           (symbol-name (cadr a))))
