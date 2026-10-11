@@ -250,6 +250,17 @@ The YAML should contain a single group document with keys:
     (apply fn args)))
 (advice-add 'read-event :around #'llm-test--observe-read-event)
 
+(defun llm-test--paste-minibuffer-text (text)
+  (unless (active-minibuffer-window)
+    (error \"No active minibuffer\"))
+  (unless (eq (key-binding (vector 25)) 'yank)
+    (error \"The current minibuffer does not provide the normal paste binding\"))
+  (let* ((kill-ring (list text))
+         (kill-ring-yank-pointer kill-ring)
+         (interprogram-paste-function nil)
+         (interprogram-cut-function nil))
+    (execute-kbd-macro (vector 25))))
+
 (defun llm-test--plain-string (value)
   (cond
    ((stringp value) (substring-no-properties value))
@@ -444,7 +455,8 @@ The YAML should contain a single group document with keys:
              :input-request llm-test--input-request
              :key-bindings
              (let ((bindings (make-hash-table :test 'equal)))
-               (dolist (key llm-test--observed-keys)
+               (dolist (key (unless llm-test--input-request
+                              llm-test--observed-keys))
                  (let ((command
                         (with-current-buffer (window-buffer (selected-window))
                           (key-binding (kbd key) t))))
@@ -848,7 +860,11 @@ improvement suggestions from the agent."
                 (futur-bind
                  (llm-test--eval-in-emacs-async
                   emacs-info
-                  (format "(with-current-buffer (window-buffer (selected-window)) (execute-kbd-macro %S) \"Text inserted\")" text))
+                  (format "(with-current-buffer (window-buffer (selected-window))
+                             (if (active-minibuffer-window)
+                                 (llm-test--paste-minibuffer-text %S)
+                               (execute-kbd-macro %S))
+                             \"Text inserted\")" text text))
                  (lambda (result)
                    (funcall callback result)
                    (futur-done nil))
@@ -1122,6 +1138,9 @@ call pass-test or fail-test immediately in the same turn without making any \
 additional tool calls.
 - If you seem blocked after one or two reasonable recovery attempts, call \
 fail-test with the blocker instead of continuing to probe indefinitely.
+- Report the truth of each original assertion, independent of whether the test \
+expects a failure. An assertion that is false must call fail-test; do not change \
+the assertion or report pass merely because its failure was predicted. \
 - Be thorough: verify the actual state, don't assume operations succeeded.
 - If you notice anything about the UI or behavior that could be improved \
 (confusing text, poor layout, missing feedback, awkward workflow), call \
@@ -1671,9 +1690,12 @@ EMACS-INFO supplies native command help and validation inventories."
      (llm-test--eval-in-emacs
       emacs-info
       (format "(if (eq (and (active-minibuffer-window) t) %S)
-                   (progn (execute-kbd-macro %S) \"Text typed\")
+                   (progn %s \"Text entered\")
                  (error \"Wrong input context\"))"
-              (eq (car action) 'minibuffer-input) (cadr action))))))
+              (eq (car action) 'minibuffer-input)
+              (format (if (eq (car action) 'minibuffer-input)
+                          "(llm-test--paste-minibuffer-text %S)"
+                        "(execute-kbd-macro %S)") (cadr action)))))))
 
 (defun llm-test--decision-complete-mode-setup
     (emacs-info setup commands)
@@ -2015,7 +2037,9 @@ is the logical line number (starting at 1), point-column the column, and \
 point-line-text the visible text at point. The active \
 minibuffer reports its prompt and literal input. An input-request describes a \
 single-key prompt, such as a confirmation, even without an active minibuffer. \
-Its prompt is the echo-area text while the command waits for a key. Older observations in the \
+Its prompt is the echo-area text while the command waits for a key. While \
+input-request is present, keys go directly to that reader; normal command-map \
+bindings do not describe its answer keys, so key-bindings is empty. Older observations in the \
 history do not describe the current frame. Verify only facts with evidence; \
 absence of evidence is not an observed contradiction. The key-bindings field \
 reports how the procedure's keys are routed in the current context, including \

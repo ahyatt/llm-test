@@ -321,3 +321,18 @@ chat. When an explicitly conditional response's typed input context is absent,
 offer only Skip: there is no unavailable-evidence question to decide, and the
 subsequent assertion still checks the effect. Preserve all such skips in the
 history. This follows the declared condition without lowering confidence.
+
+## Experiment 18: literal minibuffer paste and correct reader routing
+
+Hypothesis: minibuffer-input must enter literal text, rather than dispatch each
+character as a key binding. A space currently invokes completion and rings the
+bell. Use native C-y with a temporary kill ring and clipboard integration disabled
+for this operation; this is the user's paste operation. Preserve buffer keyboard
+typing so auto-fill and editing behavior remain exercised. Org's interactive tag
+reader sanitizes the pasted space-separated text into colon-delimited tags, so
+the proposed text itself was usable; the controller's entry method was wrong.
+
+When a command is waiting in read-event, omit ordinary command-map key bindings:
+query-replace interprets ! itself, while the old observation misleadingly showed
+self-insert-command. Describe this input routing generally. Also remind fallback
+chat to judge the original assertion even when failure is predicted.
