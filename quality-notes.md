@@ -711,3 +711,13 @@ operations and permit recovery; genuine false assertions after correct requested
 operations must still fail. Add native list-buffers to the general buffer/window
 binding catalog so the model can reopen a list after an incorrect selection.
 Compare negative assertion behavior and both unfamiliar UI workflows twice.
+
+## F8: visible minibuffer cursor and non-destructive input correction
+
+Hypothesis: exposing the minibuffer's input-relative cursor position makes C-a
+and C-k correction observable. Literal input inserts at point; C-g aborts the
+whole command and can invalidate values learned from the UI. Add those general
+semantics to decision and extension guidance and put the current frame last in
+extension context. This targets the recorded token failure where chat proposed
+C-g as input clearing, then copied a value that was invalidated by reopening the
+panel. Confirm all thirteen workflows twice with fresh plans and Emacs.

@@ -512,6 +512,11 @@ The YAML should contain a single group document with keys:
                                (list :active t
                                      :prompt (or (minibuffer-prompt) \"\")
                                      :input (minibuffer-contents-no-properties)
+                                     :point-index
+                                     (- (window-point mini-win)
+                                        (minibuffer-prompt-end))
+                                     :input-length
+                                     (length (minibuffer-contents-no-properties))
                                      :display
                                      (llm-test--window-contents-range
                                       mini-win (point-min) (point-max))))
@@ -2197,7 +2202,11 @@ without it indicate visual wrapping. Point is a character offset; point-line \
 is the logical line number (starting at 1), point-column the column, and \
 point-line-text the visible text at point. The active \
 minibuffer reports its prompt, literal input, and rendered display (including \
-inline completion candidates). An input-request describes a \
+inline completion candidates). Minibuffer point-index is the zero-based cursor \
+offset within its input; input-length is the input size. Literal typing inserts \
+at that cursor, not automatic replacement. C-a moves to the input beginning; \
+C-k then clears its contents. C-g aborts the command and can invalidate runtime \
+values, so do not use it merely to clear incorrect input. An input-request describes a \
 single-key prompt, such as a confirmation, even without an active minibuffer. \
 Its prompt is the echo-area text while the command waits for a key. \
 Pending-display means an anonymous timed input poll or idle display computation; \
@@ -2432,9 +2441,9 @@ Only returns proposals: chat never executes operations or changes assertions."
     (error "Catalog provider does not advertise JSON schema support"))
   (let* ((llm-warn-on-nonfree nil)
          (reference (llm-test--planning-reference emacs-info "" context))
-         (context (format "%s\nActive native key commands:\n%S\nNative help:\n%s"
-                          context (llm-test--decision-key-actions emacs-info)
-                          (plist-get reference :docs)))
+         (context (format "Active native key commands:\n%S\nNative help:\n%s\n\n%s"
+                          (llm-test--decision-key-actions emacs-info)
+                          (plist-get reference :docs) context))
          (prompt
           (llm-make-chat-prompt
            context
@@ -2454,6 +2463,11 @@ Only returns proposals: chat never executes operations or changes assertions."
             "Keep original text constraints, assertions, and explicit ordering. "
             "Never change an assertion or write Elisp, eval expressions, load "
             "files, or use an evaluation command. Use real native commands. "
+            "To replace incorrect minibuffer input, propose C-a and C-k "
+            "before typing the new value. Literal typing inserts at point; "
+            "it does not replace existing input. C-g aborts the whole command "
+            "and may invalidate runtime values; it is not input clearing. "
+            "Copy values from the CURRENT frame, not an older observation. "
             "The decision agent will choose and execute actions afterward.")
            :response-format llm-test--action-extension-schema
            :temperature 0 :max-tokens 2000))
