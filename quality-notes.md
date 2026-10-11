@@ -761,3 +761,21 @@ boolean by its preferred truth value (>0.5), alongside the existing 0.35 verdict
 selection confidence, rather than adding an arbitrary high duplicate gate.
 Canonicalize physically equivalent key notation and ordinary names such as
 Enter/Return to RET, avoiding needless plan rejection over spelling.
+
+F10 finding: advisory progress did not fix Ido by itself. The catalog deduplicated
+identical switch-to-buffer commands but kept the description "Create alpha".
+After alpha was created, the same operation still merely opened a prompt for
+beta, yet its misleading label made the model treat it as completed alpha work
+and enable Ido early. This is a mismatch between an action's purpose in the draft
+and what execution actually does, not missing Emacs knowledge.
+
+## F11: describe actual operation effects, not implied arguments
+
+Hypothesis: command labels must state that they execute an interactive command
+without arguments; names and replies are separate choices. Key labels report
+actual current bindings, rather than implying a particular prompt or target.
+Preserve purposes in the suggested route/context, not as hidden command effects.
+Suppress native key aliases of already suggested commands to avoid dividing
+probability across identical operations; explicit requested keys remain available.
+This should permit repeated prompt-opening commands and improve route tracking
+without restricting independent actions or catalog expansion.

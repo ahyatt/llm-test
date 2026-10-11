@@ -2576,6 +2576,24 @@ Only returns proposals: chat never executes operations or changes assertions."
               ("key-prompt" reader)
               (_ (not reader)))))))
 
+(defun llm-test--free-action-label (action frame)
+  "Describe ACTION's actual execution semantics in FRAME."
+  (pcase (car action)
+    ((or 'buffer-input 'minibuffer-input)
+     (format "%s/Type EXACT literal %S: %s"
+             (car action) (cadr action) (nth 2 action)))
+    ('command
+     (format "command/Run %s interactively, without arguments; respond separately if it opens a prompt"
+             (cadr action)))
+    ('key
+     (format "key/Send %s to %s%s"
+             (cadr action) (or (nth 4 action) "the current UI")
+             (if-let* ((binding
+                        (or (nth 5 action)
+                            (alist-get (intern (cadr action))
+                                       (alist-get 'key-bindings frame)))))
+                 (format " (currently %s)" binding) "")))))
+
 (defun llm-test--free-action-catalog (emacs-info stage pool frame)
   "Combine STAGE suggestions, POOL inputs and native UI bindings for FRAME."
   (let* ((reader (alist-get 'input-request frame))
@@ -2586,7 +2604,14 @@ Only returns proposals: chat never executes operations or changes assertions."
          (actions (append (plist-get stage :actions) pool)))
     (unless reader
       (dolist (binding (llm-test--decision-key-actions emacs-info))
-        (when (llm-test--user-command-p (cdr binding))
+        (when (and (llm-test--user-command-p (cdr binding))
+                   ;; Avoid splitting probability across an identical command
+                   ;; and its native key alias.  Explicit planned keys remain.
+                   (not (seq-some
+                         (lambda (a)
+                           (and (eq (car a) 'command)
+                                (equal (symbol-name (cadr a)) (cdr binding))))
+                         (plist-get stage :actions))))
           (setq actions
                 (append actions
                         (list (list 'key (car binding)
@@ -2688,11 +2713,7 @@ Requests missing choices from chat without exposing execution tools."
               (append
                (cl-loop for a in catalog for i from 0
                         collect (cons (intern (format "a%d" i))
-                                      (if (memq (car a) '(buffer-input minibuffer-input))
-                                          (format "%s/Type EXACT literal %S: %s"
-                                                  (car a) (cadr a) (nth 2 a))
-                                        (format "%s/%s: %s"
-                                                (car a) (cadr a) (nth 2 a)))))
+                                      (llm-test--free-action-label a frame)))
                (when (< extensions llm-test-decision-max-extensions)
                  '((extend . "Request new actions or EXACT literal input from chat: the needed visible value is not present among the input choices, or an operation is missing")))
                '((stuck . "Stop: no useful operation remains and the goal cannot be judged")))))

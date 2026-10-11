@@ -140,6 +140,7 @@ function concatenates them into a single string."
   "The decision agent can choose alternatives, without mistyping into a prompt."
   (cl-letf (((symbol-function 'llm-test--decision-key-actions)
              (lambda (_) '(("C-n" . "next-line")
+                           ("C-p" . "previous-line")
                            ("M-:" . "eval-expression")))))
     (let* ((stage '(:actions ((command next-line "Move" nil "buffer")
                              (buffer-input "body" "Type" nil "buffer")
@@ -151,7 +152,8 @@ function concatenates them into a single string."
            (reader (llm-test--free-action-catalog
                     nil stage nil '((input-request . "Confirm?")))))
       (should (seq-some (lambda (a) (eq (car a) 'buffer-input)) buffer))
-      (should (seq-some (lambda (a) (equal (cadr a) "C-n")) buffer))
+      (should-not (seq-some (lambda (a) (equal (cadr a) "C-n")) buffer))
+      (should (seq-some (lambda (a) (equal (cadr a) "C-p")) buffer))
       (should-not (seq-some (lambda (a) (equal (cadr a) "M-:")) buffer))
       (should-not (seq-some (lambda (a) (eq (car a) 'buffer-input)) mini))
       (should (seq-some (lambda (a) (eq (car a) 'minibuffer-input)) mini))
