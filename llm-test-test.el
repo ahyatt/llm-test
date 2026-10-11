@@ -174,9 +174,7 @@ function concatenates them into a single string."
               ((symbol-function 'llm-decide)
                (lambda (_ _ _)
                  (cl-incf calls)
-                 (list (cons 'requirements
-                             (make-llm-decision-bool :confidence 0.95))
-                       (cons 'verdict
+                 (list (cons 'verdict
                              (make-llm-decision-choice
                               :choice (if (= calls 1) 'continue 'verify)
                               :confidence 0.95))
@@ -266,10 +264,8 @@ function concatenates them into a single string."
                  (when (= calls 2)
                    (should (string-match-p
                             "EXACT literal \"observed-value\""
-                            (cdar (llm-question-choice-choices (nth 2 questions))))))
-                 (list (cons 'requirements
-                             (make-llm-decision-bool :confidence 0.95))
-                       (cons 'verdict
+                            (cdar (llm-question-choice-choices (cadr questions))))))
+                 (list (cons 'verdict
                              (make-llm-decision-choice
                               :choice (if typed 'verify 'continue) :confidence 0.95))
                        (cons 'action
@@ -309,8 +305,8 @@ function concatenates them into a single string."
                (llm-test--run-test 'explicit nil ""
                                    (make-llm-test-spec :description "Test")))))))
 
-(ert-deftest llm-test-free-verdict-requires-executed-prerequisites ()
-  "A true-looking goal cannot skip its required setup operation."
+(ert-deftest llm-test-free-verdict-is-not-followed-by-a-boolean-gate ()
+  "One verdict judges readiness; a second probabilistic gate cannot contradict it."
   (let ((executed nil))
     (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
                (lambda (&rest _) nil))
@@ -320,12 +316,13 @@ function concatenates them into a single string."
               ((symbol-function 'llm-test--decision-act)
                (lambda (_ action) (setq executed (cadr action)) "done"))
               ((symbol-function 'llm-decide)
-               (lambda (&rest _)
-                 (list (cons 'requirements
-                             (make-llm-decision-bool
-                              :confidence (if executed 0.78 0.1)))
-                       (cons 'verdict
-                             (make-llm-decision-choice :choice 'verify :confidence 0.95))
+               (lambda (_ questions _)
+                 (should (= (length questions) 2))
+                 (should (seq-every-p #'llm-question-choice-p questions))
+                 (list (cons 'verdict
+                             (make-llm-decision-choice
+                              :choice (if executed 'verify 'continue)
+                              :confidence 0.95))
                        (cons 'action
                              (make-llm-decision-choice :choice 'a0 :confidence 0.95))))))
       (should (llm-test-result-passed-p

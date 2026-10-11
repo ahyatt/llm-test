@@ -812,3 +812,19 @@ from imperative requested actions. Convert a key mislabeled as a command only
 when it resolves to a real safe native binding, preserving its actual semantics.
 Reject unknown or evaluation strings. This corrects scenario/setup ambiguity
 rather than bypassing the LLM path or reading hidden runtime values.
+
+F13 result: 1/3 correct. The panel reached its outcome with one runtime catalog
+request. Buffer Menu again selected the correct target through native commands,
+but a separate requirements boolean vetoed its earlier completed menu milestone;
+subsequent selection made that obsolete current-buffer assertion false. Similar
+conflicts drove repeated Org editing. A second semantic gate recreated the
+contradictory-judgment problem already observed in the ordered experiments.
+
+## F14: one scoped verdict with execution evidence
+
+Hypothesis: use one categorical verdict incorporating actual execution evidence,
+current-goal prerequisites, and provided startup facts. Do not add a separate
+boolean gate that can disagree and drive work past an already satisfied milestone.
+Keep the actual-operation ledger, advisory route, native alternatives, canonical
+labels, and runtime catalog expansion. Repeat the three failing/novel workflows;
+if promising, confirm the original eleven and both exploration cases twice.

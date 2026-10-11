@@ -2750,12 +2750,6 @@ Requests missing choices from chat without exposing execution tools."
                 (llm-decide
                  provider
                  (list
-                  (make-llm-question-bool
-                   :name 'requirements
-                   :instructions
-                   "Have the explicitly REQUESTED runtime setup/actions prerequisite to the CURRENT goal and CURRENT assertion actually completed, according to the executed-action ledger and observed history? Facts stated as already provided at startup are preconditions, not actions the agent must repeat or independently rediscover. Judge only this goal and earlier prerequisites, not operations belonging to later goals. Equivalent routes count unless an exact key was requested. An end state alone cannot prove omitted required operations; verify actual execution."
-                   :true-description "All required current-goal operations and prerequisites have actually completed"
-                   :false-description "A required current-goal operation or prerequisite is still missing")
                   (make-llm-question-choice
                    :name 'verdict
                    :choices
@@ -2764,18 +2758,15 @@ Requests missing choices from chat without exposing execution tools."
                                       (cadr check)))
                      (continue . "Continue acting: required operations or evidence are still missing"))
                    :instructions
-                   "Judge ONLY the CURRENT assertion and CURRENT goal using current and recorded observations. Later goals do not need to be completed before this intermediate assertion; do not perform later-goal operations while checking it. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction AFTER the intended required actions have actually completed. Selecting the wrong navigation target is an unfinished operation, not a completed selection of the requested target: Continue and recover. A missing positive outcome while permitted work or recovery remains is Continue. Preserve deliberately false assertions after their correct operations; do not edit text to force them true. Suggested operations may be replaced by equivalent user actions, but every explicitly requested operation must happen. Never change a false assertion to make it pass.")
+                   "Judge ONLY the CURRENT assertion and CURRENT goal using the ACTUAL execution ledger and current or recorded observations. A visibly true goal is not complete when its explicitly requested runtime operations are missing. Already-provided startup facts are preconditions, not extra work to repeat or rediscover. Later goals do not need to be completed before this intermediate assertion; do not perform later-goal operations while checking it. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction AFTER the intended required actions have actually completed. Selecting the wrong navigation target is an unfinished operation, not a completed selection of the requested target: Continue and recover. A missing positive outcome while permitted work or recovery remains is Continue. Preserve deliberately false assertions after their correct operations; do not edit text to force them true. Suggested operations may be replaced by equivalent user actions, but every explicitly requested operation must happen. Never change a false assertion to make it pass.")
                   (make-llm-question-choice
                    :name 'action :choices choices
                    :instructions
                    "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Prefer the NEXT SUGGESTED operation when appropriate, but you are free to choose any alternative when the observed UI requires exploration or recovery, or the purpose is already satisfied. Suggestions are not restrictions: normally complete prerequisites before dependent actions. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. Before a row-, heading-, or selection-dependent command, compare point-line-text with the requested target. Navigate when the cursor is on another item; do not activate the wrong row. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing."))
                  context))
-               (requirements (alist-get 'requirements answers))
                (verdict (alist-get 'verdict answers))
                (answer
-                (if (and (llm-decision-bool-p requirements)
-                         (> (llm-decision-bool-confidence requirements) 0.5)
-                         (llm-decision-choice-p verdict)
+                (if (and (llm-decision-choice-p verdict)
                          (memq (llm-decision-choice-choice verdict) '(verify fail))
                          (>= (llm-decision-choice-confidence verdict)
                              llm-test-decision-min-confidence))
