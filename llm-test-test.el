@@ -242,6 +242,15 @@ function concatenates them into a single string."
     (should-not (llm-test--prerequisite-evidence-p
                  '(buffer-input "first\nsecond") frame nil t))))
 
+(ert-deftest llm-test-prerequisites-reject-mode-display-labels ()
+  "A mode contract requires its native symbol name, not its mode-line label."
+  (should-error
+   (llm-test--parse-action-plan
+    (concat "{\"instructions\":\"Test\",\"stages\":["
+            "{\"goal\":\"Wrap\",\"actions\":[],\"checks\":[\"Wrapped\"],"
+            "\"requirements\":[{\"kind\":\"mode-enabled\","
+            "\"value\":\"Visual Line\"}]}]}"))))
+
 (ert-deftest llm-test-free-prerequisites-lock-assertions-and-survive-skip ()
   "A premature model verdict cannot bypass evidence, even after a route skip."
   (let ((calls 0) (selected nil))

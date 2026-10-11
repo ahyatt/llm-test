@@ -1018,3 +1018,30 @@ Retain original assertions to catch extra text or incorrect outcomes. This is a
 general distinction between entering content and typing it in one event.
 Prediction: retain the four corrected Fido runs and fix the composition defect;
 repeat the same six-run pilot before the full suite.
+
+
+B2 pilot (`backbone-composed-pilot`): **6/6 correct**, zero false passes, zero
+catalog requests, median **17.7 seconds**. Both checkbox and four Fido runs
+passed. The corresponding six cases in the earlier frozen free baseline were
+3/6 correct. This is a targeted improvement; planning cost is higher and this
+sample cannot establish broader reliability. Freeze the same implementation for
+`backbone-confirmation`: all thirteen workflows twice, original and exploration
+results reported separately.
+
+
+B2 broader run (`backbone-confirmation`) stopped after three completed cases:
+1/3 correct. Two failures were malformed prerequisite contracts: mode-enabled
+used the display label "Visual Line" and a key prerequisite used "M - <".
+The executor could never observe those identities and exhausted recovery choices.
+These failures count as incorrect model/controller outcomes; retain their logs.
+They reveal missing defensive validation, not a need for task-specific behavior.
+
+## B3: validate prerequisite identities against the native inventory
+
+Hypothesis: validate prerequisite command/mode names and key bindings just as
+execution choices are validated. Reject display labels and non-native key
+sequences before execution, feeding the concrete defect into the existing initial
+plan repair. Runtime chat extensions cannot repair immutable prerequisites.
+Prediction: fix both impossible-evidence failures while retaining B2's six
+correct targeted workflows. Repeat visual wrapping, Org TODO, and both novel
+UI workflows twice before freezing a full comparison.

@@ -1626,6 +1626,9 @@ no active minibuffer), mode-enabled (exact mode name in the frame), command
 (interactive name, actual invocation), key (exact explicitly requested binding),
 buffer-input or minibuffer-input (exact required literal), observed (a positive
 observable result when those precise evidence types cannot express it).
+Mode values are native symbols such as visual-line-mode, never display labels
+such as Visual Line. Keys must be one actual native binding, spelled exactly
+like the native reference, not spaced modifier fragments.
 Use command for required native editing operations, and selected-buffer for each
 buffer the setup requires visiting/creating. Include mode-enabled for required
 mode configuration. Do not represent entire compound setup as one observed fact.
@@ -1898,6 +1901,18 @@ EMACS-INFO supplies native command help and validation inventories."
                              (plist-get reference :commands))
                (error "Planned command is absent from native bindings: %s"
                       (cadr action)))))))
+      (when reference
+        (dolist (stage (plist-get plan :stages))
+          (dolist (requirement (plist-get stage :requirements))
+            (pcase (car requirement)
+              ((or 'command 'mode-enabled)
+               (unless (member (cadr requirement) (plist-get reference :commands))
+                 (error "Prerequisite %s is absent from native command names: %s"
+                        (car requirement) (cadr requirement))))
+              ('key
+               (unless (member (cadr requirement) (plist-get reference :keys))
+                 (error "Prerequisite key is absent from native bindings: %s"
+                        (cadr requirement))))))))
       (let ((actions (if (plist-get plan :stages)
                          (cl-loop for stage in (plist-get plan :stages)
                                   append (plist-get stage :actions))
@@ -2296,9 +2311,10 @@ Return a test result on a confident verdict, or nil to use chat."
                                               "minibuffer-input" "observed"))
                                     (stringp value) (< 0 (length value) 20001))
                          (error "Invalid prerequisite contract"))
-                       (when (and (equal kind "command")
+                       (when (and (member kind '("command" "mode-enabled"))
                                   (not (llm-test--user-command-p value)))
-                         (error "Unsafe prerequisite command: %s" value))
+                         (error "Prerequisite %s requires a native symbol name, not a display label: %s"
+                                kind value))
                        (list (intern kind)
                              (if (equal kind "key")
                                  (llm-test--canonical-key value) value))))
