@@ -1351,9 +1351,9 @@ Load mode definitions without enabling modes or changing test buffers."
                               (push (symbol-name binding) commands)
                               (unless (eq map (current-global-map))
                                 (push (format "%s -> %s: %s" key binding
-                                              (car (split-string
-                                                    (or (documentation binding)
-                                                        "") "\n"))) docs))))))
+                                              (truncate-string-to-width
+                                               (or (documentation binding) "")
+                                               1000)) docs))))))
                       (cdr entry)))))
                ;; M-x also accepts interactive commands without key bindings.
                (mapatoms (lambda (symbol)
@@ -1370,7 +1370,7 @@ Load mode definitions without enabling modes or changing test buffers."
 
 (defun llm-test--audit-action-plan (provider setup test plan)
   "Find clear requirement defects in PLAN before running SETUP and TEST.
-An ambiguous audit is not proof of correctness; execution checks remain required."
+An ambiguous audit still requires checks during execution."
   (let* ((print-escape-newlines t)
          (context (format "Original setup:\n%s\nOriginal test:\n%s\nProposed procedure (input newlines are escaped):\n%S\nA requested false assertion must remain false: preserve the original assertion, execute the actions, and let the check fail."
                           setup test plan))

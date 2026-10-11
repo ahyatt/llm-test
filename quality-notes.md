@@ -244,3 +244,19 @@ scenarios and independent postconditions, rather than adding task-specific agent
 logic. Record planning and decision API time separately so provider latency is
 not confused with time spent operating Emacs. Permit all native interactive
 commands, including commands reachable through M-x without key bindings.
+
+Experiment 11 result: 5/6 correct, one chat fallback, median 13.9 seconds.
+All five positive tasks succeeded, including subtree movement and demotion.
+Subtree planning needed an initial repair and took 64 seconds; retain this tail
+latency in the measurements. The negative task planned an unnecessary DONE
+minibuffer reply after org-todo; the missing prompt triggered fallback, whose
+chat verdict incorrectly changed the assertion. Traces: `quality/runs/literal-text/`.
+
+## Experiment 13: richer native help and Gemma 31B thinking
+
+Hypothesis: the first line of a command docstring is insufficient for predicting
+prompt behavior. Include bounded native command documentation (up to 1000
+characters) and test Gemma 31B thinking on the negative and metadata workflows.
+Org's own org-todo help describes its ordinary non-prompting state cycle. This
+is generic help retrieval, not an Org-specific execution rule. Compare latency
+and fallback behavior before committing to thinking for all plans.

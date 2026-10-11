@@ -4,3 +4,5 @@
 llm-test-debug*
 .claude/
 quality/runs/
+
+__pycache__/
