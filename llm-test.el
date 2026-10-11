@@ -2619,7 +2619,7 @@ Only returns proposals: chat never executes operations or changes assertions."
                          (nth 2 action)) "")))))
 
 (defun llm-test--free-action-catalog (emacs-info stage pool frame)
-  "Combine STAGE suggestions, POOL inputs and native UI bindings for FRAME."
+  "Combine STAGE suggestions, POOL inputs and FRAME bindings in EMACS-INFO."
   (let* ((reader (alist-get 'input-request frame))
          (context (cond (reader "key-prompt")
                         ((alist-get 'active (alist-get 'minibuffer frame))
@@ -2652,7 +2652,7 @@ Only returns proposals: chat never executes operations or changes assertions."
       (nreverse result))))
 
 (defun llm-test--free-observation (frame)
-  "Keep compact visible evidence from FRAME for later intermediate checks."
+  "Retain compact visible FRAME evidence for later intermediate assertions."
   (list (cons 'selected-window (alist-get 'selected-window frame))
         (cons 'windows
               (mapcar
@@ -2689,7 +2689,8 @@ Only returns proposals: chat never executes operations or changes assertions."
 (defun llm-test--run-free-decision-test
     (provider emacs-info setup test plan)
   "Let PROVIDER pursue PLAN goals freely through EMACS-INFO.
-Requests missing choices from chat without exposing execution tools."
+SETUP and TEST supply the original specification.  Request missing choices
+from chat without exposing execution tools."
   (let* ((stages (plist-get plan :stages))
          (suggestions (cl-loop for stage in stages
                                append (plist-get stage :actions)))

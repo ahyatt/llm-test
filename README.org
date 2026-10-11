@@ -101,6 +101,42 @@ For command-line experiments, add ~(setq llm-test-plan-decision-actions t)~ to
 ~LLM_TEST_PROVIDER_ELISP~ while constructing the chat provider.  The decision
 provider still comes from ~LLM_TEST_DECISION_PROVIDER_ELISP~.
 
+** Experimental free decision actions
+
+On ~experiment/free-decision-agent~, set both
+~llm-test-plan-decision-actions~ and ~llm-test-free-decision-actions~ to non-nil
+alongside a decision provider. The earlier ordered solution is preserved on
+~experiment/decision-quality~ at ~43ae4da~. Free actions are disabled by default.
+
+The initial chat model supplies ordered goals, faithful assertions, and suggested
+operations. TypeSafe can choose any applicable suggestion or a native binding
+from the current UI, including navigation, help inspection, and recovery.
+Operations can repeat when useful; their order is advisory, while the test's
+explicit requirements remain binding. A fulfilled or inapplicable suggestion
+can be skipped without executing it or passing an assertion. Goal readiness
+and action selection are separate questions in the same decision request. An achieved assertion advances
+without competing with a large operation catalog.
+
+Literal input choices type exactly their quoted value. A ~request-input~ plan
+item declares a value that is only discoverable at runtime; it never types text.
+When needed input or operations are missing, TypeSafe can request a catalog
+extension from the planning model. Extensions use JSON Schema, have no execution
+tools, and cannot change assertions. Each proposed command/key is validated
+against Emacs before becoming a choice. Invalid proposals are logged and rejected.
+TypeSafe then resumes control and chooses the operations itself.
+
+~llm-test-decision-max-extensions~ defaults to two requests per test. The free
+loop uses ~llm-test-decision-max-actions~ as its decision budget; the quality
+harness uses 60 for exploration. Exhausted budgets fail clearly. Repeated
+operations in an unchanged visible state are suppressed after two occurrences.
+Visible observations remain in history, including cursor positions, completion
+candidates, highlights, and prompts, to support intermediate assertions.
+
+This expands freedom within the current goal. Goal/assertion generation still
+happens initially, and native catalogs contain a bounded selection of current
+bindings plus common global bindings. Missing unbound commands or generated
+strings can require chat expansion. Free execution does not enable Elisp tools.
+
 ** Available Tools
 
 Chat agents, including decision fallbacks, use only user actions. There is no
@@ -303,6 +339,8 @@ If you are doing agentic coding, I recommend writing these tests by hand.  They 
 See [[file:quality-notes.md][quality-notes.md]] for hypotheses, measurements, failures, and lessons.
 The real-provider harness retains per-run agent traces, ~llm-log~ conversations,
 and independent postcondition results under ~quality/runs/~ (ignored by Git).
+Exploration fixtures under ~quality/~ are loaded through startup init-forms;
+this setup never supplies hidden runtime values to the models.
 The independent checks measure correctness; they never drive the agent.
 
 Create a private JSON credentials file outside the repository with ~openrouter~
@@ -313,7 +351,8 @@ python3 quality/run.py trial --model google/gemma-4-31b-it \
   --credentials /path/to/private-credentials.json --llm-directory /path/to/llm
 #+end_src
 
-Use ~--repeats~ for repeated measurements, ~--case~ for a focused scenario,
+Use ~--free~ for free decision actions, ~--repeats~ for repeated measurements,
+and ~--case~ for a focused scenario (1–11 original workflows, 12–13 exploration),
 ~--routing latency~ to compare provider routing, and ~--reasoning~ to compare
 thinking with the same model. Each scenario starts
 a fresh Emacs. The harness limits a run to 150 seconds, counts timeouts as

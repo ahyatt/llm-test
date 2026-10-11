@@ -193,6 +193,46 @@ function concatenates them into a single string."
       (should (equal executed '("wanted")))
       (should (= calls 2)))))
 
+(ert-deftest llm-test-free-skip-advances-guidance-without-executing ()
+  "Skipping navigation leaves the assertion pending and inputs available."
+  (let ((executed nil) (calls 0))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
+               (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-frame) (lambda (_) "{}"))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ action) (push (cadr action) executed) "typed"))
+              ((symbol-function 'llm-decide)
+               (lambda (_ questions context)
+                 (cl-incf calls)
+                 (when (= calls 2)
+                   (should-not executed)
+                   (should (string-match-p
+                            "NEXT SUGGESTED operation.*(buffer-input" context))
+                   (should (assq 'a0
+                                 (llm-question-choice-choices
+                                  (cadr questions)))))
+                 (list (cons 'verdict
+                             (make-llm-decision-choice
+                              :choice (if (= calls 3) 'verify 'continue)
+                              :confidence 0.95))
+                       (cons 'action
+                             (make-llm-decision-choice
+                              :choice (if (= calls 1) 'skip 'a1)
+                              :confidence 0.95))))))
+      (should (llm-test-result-passed-p
+               (llm-test--run-free-decision-test
+                nil nil "" ""
+                '(:instructions "Already at the beginning; enter text"
+                  :stages ((:goal "Text entered"
+                            :actions
+                            ((command beginning-of-buffer "Anchor" nil "buffer")
+                             (buffer-input "wanted" "Type" nil "buffer")
+                             (verify "Wanted visible" "Check" nil))))))))
+      (should (equal executed '("wanted")))
+      (should (= calls 3)))))
+
 (ert-deftest llm-test-catalog-extension-rejects-elisp-and-assertions ()
   "Chat catalog responses cannot add evaluation or modify verification goals."
   (dolist (item '((:kind "command" :value "eval-expression"

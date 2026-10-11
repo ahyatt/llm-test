@@ -843,3 +843,113 @@ suggestion whose purpose is already fulfilled or whose reply UI is absent;
 this only advances guidance, leaving all operations available. Buffer-context
 key labels retain suggested purpose but explicitly act at the current cursor,
 so the label cannot imply automatic targeting of a named item.
+
+
+F15 focused result: **3/3 correct**, three catalog requests total, median
+10.7 seconds. Both unfamiliar UI tasks and subtree editing passed. This is a
+small targeted sample, not evidence of general reliability. The frozen full
+confirmation uses the same implementation (`570ace5`, source hash recorded in
+its measurements), thirteen workflows twice, and fresh Emacs processes.
+
+## Free experiment results
+
+Correctness means agreement with independent postconditions, including the
+expected negative TODO assertion. Null correctness is counted as incorrect.
+Catalog requests are planning-only chat calls; execution remains with TypeSafe.
+Medians below include failures and cannot establish a speed improvement when
+accuracy differs. Raw logs are retained in `quality/runs/<label>/`.
+
+| Experiment / run label | Commit | Correct | Catalog requests | Median seconds |
+|---|---|---:|---:|---:|
+| Ordered preserved confirmation | `43ae4da` | 22/22 | 0 | 16.6 |
+| F1: free-pilot | `255c7ad` | 2/3 | 1 | 11.3 |
+| F2: free-goal-local | `e464804` | 10/11 | 3 | 10.7 |
+| F3: free-readiness-pilot | `2d40661` | 0/3 | 2 | 10.8 |
+| F4: free-runtime-input | `8bfa1b3` | 0/3 | 1 | 30.3 |
+| F5: free-goals-pilot | `cebec5b` | 2/6 | 1 | 13.3 |
+| F6: free-literal-pilot | `9b7fefd` | 4/6 | 4 | 11.5 |
+| F7: free-recovery-pilot | `7e3b3ef` | 5/6 | 2 | 8.0 |
+| F8: free-confirmation | `b57a59b` | 13/26 | 6 | 11.8 |
+| F9: free-evidence-pilot | `2f5c454` | 4/7 | 9 | 16.0 |
+| F10: free-guided-pilot | `2e293ac` | 2/6 | 5 | 14.2 |
+| F11: free-semantics-pilot | `c727d10` | 4/6 | 6 | 11.7 |
+| F12: free-native-context | `5d68937` | 3/6 | 4 | 10.7 |
+| F13: free-preconditions-pilot | `a4307a3` | 1/3 | 5 | 11.8 |
+| F14: free-single-verdict | `da8d4b1` | 2/3 | 2 | 9.3 |
+| F15: free-focused-goals | `570ace5` | 3/3 | 3 | 10.7 |
+| Frozen free-final-confirmation | `570ace5` | 23/26 | 4 | 9.4 |
+
+The table is generated from saved records and takes precedence over rough
+intermediate prose estimates: F2 median is 10.7 seconds and F11 used six
+catalog requests. F4 includes two invalid fixture startup runs (the incorrect
+`require` for `buff-menu`); F5 includes invalid current-buffer oracles. Those
+raw measurements remain unchanged and are unsuitable for model comparisons.
+Before F9, `planner_calls` includes catalog extensions; from F9 onward the
+harness records initial planning and extensions separately. Total `chat_calls`
+and `extension_calls` remain explicit. Portable records are in
+`quality/free-measurements.json`; conversations remain in ignored raw logs.
+
+## Lessons from free execution
+
+- A bounded native action catalog plus runtime literal generation is feasible.
+  A token generated only after opening a panel can be read from the visible UI,
+  proposed by tool-free chat, and entered by TypeSafe. Buffer Menu selection
+  can use its actual mode bindings and displayed rows without evaluating Lisp.
+- Choice labels must describe actual execution. A command description such as
+  "Create Alpha" cannot imply arguments to `switch-to-buffer`; literal input
+  labels cannot imply substitution of a visible runtime value. Keys act at the
+  current cursor, not at the item named in a suggested purpose.
+- Larger catalogs alone do not produce reliable exploration. The decision
+  model still needs appropriate goals, cursor evidence, and a way to stop when
+  assertions are satisfied. It sometimes chooses a destructive or wrong-target
+  action despite available navigation choices and explicit general guidance.
+- Initial goals remain a constraint. Focused targets improve some interactions,
+  but missing requirements or obsolete milestones can still misdirect work.
+  This experiment does not dynamically revise goals or assertions.
+- One scoped verdict is preferable to competing readiness gates. Additional
+  probabilistic prerequisites sometimes vetoed correct completed work and drove
+  the agent past its goal. Advisory progress helps, but is not proof of execution.
+- Native bindings must come from the selected UI buffer, including minibuffers,
+  rather than the evaluator's incidental current buffer. Controller result
+  serialization must also ignore ambient print limits. Both are general fixes.
+- Zero tool fallback is enforced in this loop: it fails when budgets or choices
+  are exhausted. It is therefore not an independent quality achievement.
+  Catalog requests, correctness, false passes, and runtime must be reported
+  separately. All debugging conversations and failed experiments are retained.
+
+
+## Frozen free confirmation and recommendation
+
+`quality/runs/free-final-confirmation/` ran all thirteen workflows twice:
+**23/26 correct**, **zero false passes**, four catalog requests, and zero chat
+execution fallbacks. The original eleven workflows were **19/22 correct**,
+median **9.4 seconds**, with no catalog requests. The new exploration workflows
+were **4/4 correct**, median **8.2 seconds**, each requiring one catalog request.
+All four requested extensions completed the unknown runtime input or native
+selection task without Elisp execution. The overall median was 9.4 seconds.
+
+Failures were one checkbox run that toggled the wrong row and both partial-name
+Fido runs that judged the setup's final gamma-buffer assertion before completing
+creation of all three buffers and enabling Fido. In the latter cases the UI was
+still at an intermediate alpha-buffer setup state. Explicit general instructions
+about prerequisites and recoverable navigation did not prevent these premature
+Fail verdicts. The second checkbox run succeeded; both subtree runs succeeded.
+There were no timeouts or fixture/oracle failures in this confirmation.
+
+The preserved ordered solution is more reliable on the same original suite:
+22/22 versus 19/22. The lower free-mode median includes early failures and cannot
+be treated as a comparable speed win. Exploration is demonstrated on two small
+fixtures, not established across arbitrary unfamiliar interfaces. Keep free
+mode disabled by default and retain the ordered branch. Further progress likely
+needs a more reliable representation of prerequisite completion and goal
+readiness; enlarging catalogs or adding another conflicting probabilistic gate
+has not solved that problem. Avoid adding task-specific cursor guards or scripted
+execution to make these measurements pass.
+
+Validation: 78/78 focused regression tests passed, including native Emacs probes
+and a new test that skipping guidance cannot execute an action or pass an
+assertion. Compilation and Python syntax checks passed. Doc and regexp lint
+are clean; package lint retains the existing deprecated `cl` warning for the
+compatibility shim used by the sibling development `llm` dispatcher. No sibling
+`llm` files were changed. Private staged credentials are removed after the run;
+raw conversations remain available locally for inspection.
