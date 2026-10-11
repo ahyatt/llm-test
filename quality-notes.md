@@ -279,3 +279,24 @@ current-message is nil in a daemon. Expose this as input-request; do not confuse
 it with a minibuffer or invent a command-specific state reader. Keep ordinary
 Gemma planning without thinking for latency. Target all eight workflows correct
 and no runtime fallback.
+
+## Experiment 15: explicit response contexts and optional positioning
+
+Hypothesis: type every action's context (buffer, minibuffer, key-prompt), make
+prompt responses conditional, and permit optional positioning to be skipped
+only when point is already at its named destination. Add logical line/column
+and visible text at point to observations. The current rigid sequence can
+execute a nonexistent fast-selection reply or an extra navigation key;
+explicit contexts prevent replies from turning into buffer edits, while
+state-based positioning handles already reached destinations. Required edits
+and explicitly requested key actions remain mandatory. This restores useful
+feedback without adding command-specific correction rules.
+
+Experiment 15 integration pilot was invalid: the new visible-line-at-point
+field called a nonexistent helper. Use the existing display-aware window range
+renderer instead and rerun; do not count the pilot as agent-quality evidence.
+Also prevent unrequested highlight/decoration assertions and invented exact
+prompt wording generally. Describe prompt purpose and context unless the YAML
+explicitly requires exact text. Remind the planner to use native input formats
+and delimiters rather than assume completion readers accept space-separated
+values.

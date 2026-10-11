@@ -740,6 +740,30 @@ function concatenates them into a single string."
                nil)))
     (should-error (llm-test--plan-decision-actions nil "" "" t))))
 
+(ert-deftest llm-test-frame-observes-single-key-prompt ()
+  "A pending echo-area key question is visible without a minibuffer."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (progn
+          (llm-test--eval-in-emacs
+           info "(run-at-time 0 nil (lambda ()
+                   (message \"Choose a or b\") (read-event)))")
+          (sit-for 0.1)
+          (let* ((state (read (llm-test--eval-in-emacs
+                              info llm-test--frame-state-elisp)))
+                 (frame (json-parse-string state :object-type 'alist))
+                 (request (alist-get 'input-request frame)))
+            (should (equal (alist-get 'kind request) "key"))
+            (should (equal (alist-get 'prompt request) "Choose a or b")))
+          (llm-test--decision-act info '(key "a" "Answer"))
+          (sit-for 0.1)
+          (let* ((state (read (llm-test--eval-in-emacs
+                              info llm-test--frame-state-elisp)))
+                 (frame (json-parse-string state :object-type 'alist
+                                          :null-object nil)))
+            (should-not (alist-get 'input-request frame))))
+      (llm-test--stop-emacs info))))
+
 (ert-deftest llm-test-frame-key-routing-uses-selected-buffer ()
   "Report local mode bindings rather than the server evaluation buffer's map."
   (let ((info (llm-test--start-emacs)))

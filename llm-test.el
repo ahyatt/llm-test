@@ -416,6 +416,17 @@ The YAML should contain a single group document with keys:
                                                     (append minor-mode-list
                                                             llm-test--observed-modes))))))
                                    :point (with-current-buffer buf (point))
+                                   :point-line (with-current-buffer buf
+                                                 (line-number-at-pos))
+                                   :point-column (with-current-buffer buf
+                                                   (current-column))
+                                   :point-line-text
+                                   (with-current-buffer buf
+                                     (when (<= (window-start w) (point)
+                                               (window-end w t))
+                                       (llm-test--window-contents-range
+                                        w (line-beginning-position)
+                                        (line-end-position))))
                                    :point-min (with-current-buffer buf (point-min))
                                    :point-max (with-current-buffer buf (point-max))
                                    :visible-start (window-start w)
@@ -1252,7 +1263,8 @@ When PLAN is non-nil, use its proposed input instead of sample input."
     (nreverse actions)))
 
 (defun llm-test--parse-action-plan (response &optional _setup preserve-actions)
-  "Validate RESPONSE as instructions and a bounded user action catalog."
+  "Validate RESPONSE as instructions and a bounded user action catalog.
+SETUP is reserved for compatibility.  PRESERVE-ACTIONS keeps repeated operations."
   (setq response (string-trim response))
   (when (string-match "\\`\x60\x60\x60\\(?:json\\)?[[:space:]]*\\(\\(?:.\\|\n\\)*?\\)[[:space:]]*\x60\x60\x60\\'"
                       response)
@@ -1317,8 +1329,10 @@ When PLAN is non-nil, use its proposed input instead of sample input."
                   :enum ["command" "key" "buffer-input" "minibuffer-input"])
            :value (:type "string")
            :description (:type "string")
-           :optional (:type "boolean"))
-          :required ["kind" "value" "description" "optional"]
+           :optional (:type "boolean")
+           :context (:type "string"
+                     :enum ["buffer" "minibuffer" "key-prompt"]))
+          :required ["kind" "value" "description" "optional" "context"]
           :additionalProperties :false))
         :checks (:type "array" :minItems 1 :items (:type "string")))
        :required ["goal" "actions" "checks"]
@@ -1328,7 +1342,7 @@ When PLAN is non-nil, use its proposed input instead of sample input."
   "Schema with operation kind enums and separate milestone assertions.")
 
 (defun llm-test--planning-reference (emacs-info setup test)
-  "Read native keyboard commands and mode help for SETUP and TEST.
+  "Read native command help for SETUP and TEST from EMACS-INFO.
 Load mode definitions without enabling modes or changing test buffers."
   (when emacs-info
     (let* ((modes (llm-test--decision-named-commands (concat setup "\n" test)))
@@ -1443,7 +1457,7 @@ Load mode definitions without enabling modes or changing test buffers."
                (split-string (downcase text) "[^[:alnum:]]+" t))))
 
 (defun llm-test--audit-action-plan (provider setup test plan)
-  "Find clear requirement defects in PLAN before running SETUP and TEST.
+  "Use PROVIDER to find defects in PLAN against SETUP and TEST.
 An ambiguous audit still requires checks during execution."
   (let* ((print-escape-newlines t)
          (context (format "Original setup:\n%s\nOriginal test:\n%s\nProposed procedure (input newlines are escaped):\n%S\nA requested false assertion must remain false: preserve the original assertion, execute the actions, and let the check fail."
@@ -1478,7 +1492,8 @@ An ambiguous audit still requires checks during execution."
 
 (defun llm-test--plan-decision-actions
     (provider setup test &optional emacs-info)
-  "Ask PROVIDER once for actions covering SETUP and TEST."
+  "Ask PROVIDER once for actions covering SETUP and TEST.
+EMACS-INFO supplies native command help and validation inventories."
   (unless (memq 'json-response (llm-capabilities provider))
     (error "Planner provider does not advertise JSON schema support"))
   (let* ((llm-warn-on-nonfree nil)
@@ -1497,7 +1512,24 @@ An ambiguous audit still requires checks during execution."
             "that sequence completes. Checks never execute commands or confirm "
             "prompts. Include every setup action and every expected result. "
             "Check intermediate results in the stage where they are visible. "
-            "Each action has kind, value, description, optional (boolean). "
+            "Checks must express the original assertions or the observable state "
+            "needed for the next operation. Add no highlight, decoration, or "
+            "exact prompt-wording assertions unless the test requires them. "
+            "Check a prompt's purpose and input context, not invented wording. "
+            "Each action has kind, value, description, optional (boolean), and "
+            "context (buffer, minibuffer, or key-prompt). Context identifies "
+            "where that action is meaningful. Every prompt reply and its "
+            "confirmation are optional=true, even when you expect a prompt: "
+            "they execute only if that prompt actually appears. Use the input "
+            "format and delimiters from native help; spaces in completion "
+            "minibuffers can trigger completion rather than insert a separator. "
+            "Do not assume multiple values can be separated by spaces. Minibuffer "
+            "input and RET confirmations use context=minibuffer. Single-key "
+            "answers use context=key-prompt. Never answer a nonexistent prompt. "
+            "Commands and buffer input use context=buffer. Positioning actions "
+            "are optional=true with context=buffer and descriptions naming "
+            "the exact destination: skip them only when point is already there. "
+            "Required edits and explicitly requested key actions are optional=false. "
             "Kinds: command (interactive name, no arguments), buffer-input "
             "(literal text), minibuffer-input (literal input, no RET), key "
             "(Emacs kbd notation). Only these four kinds execute operations. "
@@ -1505,15 +1537,19 @@ An ambiguous audit still requires checks during execution."
             "minibuffer-input with the name, and key RET. A check cannot replace "
             "RET. Example stage: {\"goal\":\"Select work buffer\","
             "\"actions\":[{\"kind\":\"command\",\"value\":\"switch-to-buffer\","
-            "\"description\":\"Open buffer prompt\",\"optional\":false},"
+            "\"description\":\"Open buffer prompt\",\"optional\":false,\"context\":\"buffer\"},"
             "{\"kind\":\"minibuffer-input\",\"value\":\"work\","
-            "\"description\":\"Type buffer name\",\"optional\":false},"
+            "\"description\":\"Type buffer name\",\"optional\":true,\"context\":\"minibuffer\"},"
             "{\"kind\":\"key\",\"value\":\"RET\",\"description\":\"Accept name\","
-            "\"optional\":false}],\"checks\":[\"Selected buffer is work and the minibuffer is closed\"]}. "
+            "\"optional\":true,\"context\":\"minibuffer\"}],\"checks\":[\"Selected buffer is work and the minibuffer is closed\"]}. "
             "Use at most 12 stages and 60 operations. Keep stages small. "
             "Typing leaves point at the END of input. Navigate from known "
-            "anchors: M-< is buffer beginning, M-> end, C-n one line down, C-p "
-            "one line up. Never invent prefix arguments for navigation. Use "
+            "anchors: M-< puts point on line ONE, M-> at the end, C-n one line down, C-p "
+            "one line up. From M-<, line N takes N-1 C-n actions. Prefer goto-line "
+            "with a numeric minibuffer reply for a known logical line number. "
+            "The frame reports point-line, point-column, and visible text at "
+            "point; verify the editing target before a context-sensitive edit. "
+            "Never invent prefix arguments for navigation. Use "
             "real command names and bound keys. Every key action "
             "must be ONE native binding. Use several ordered actions for multiple "
             "navigation keys. Before context-sensitive editing, navigate to a "
@@ -1521,7 +1557,7 @@ An ambiguous audit still requires checks during execution."
             "editing preserves point or creates no ending newline. Split at transitions into/out of "
             "prompts. Do not invent input for commands that act immediately. "
             "If a command might prompt, mark conditional responses optional "
-            "and describe the condition. Other operations are optional=false. "
+            "and describe the condition. Required edits are optional=false. "
             "Toggle a mode only once. Literal input must include exactly the "
             "requested newlines; add no trailing newline unless needed. "
             "Indentation used to present a text block in the specification is "
@@ -1628,7 +1664,7 @@ An ambiguous audit still requires checks during execution."
 
 (defun llm-test--decision-complete-mode-setup
     (emacs-info setup commands)
-  "Apply explicitly requested mode COMMANDS to SETUP's buffer."
+  "Apply mode COMMANDS to SETUP's buffer in EMACS-INFO."
   (let* ((state (read (llm-test--eval-in-emacs
                        emacs-info llm-test--frame-state-elisp)))
          (frame (json-parse-string state :object-type 'alist
@@ -1944,10 +1980,13 @@ Return a test result on a confident verdict, or nil to use chat."
         (setq actions
               (cl-mapcar
                (lambda (action item)
-                 (let ((optional (alist-get "optional" item nil nil #'string=)))
+                 (let ((optional (alist-get "optional" item nil nil #'string=))
+                       (context (alist-get "context" item nil nil #'string=)))
                    (unless (memq optional '(nil t))
                      (error "Action optional must be a boolean"))
-                   (append action (list optional))))
+                   (unless (member context '(nil "buffer" "minibuffer" "key-prompt"))
+                     (error "Invalid action context: %S" context))
+                   (append action (list optional context))))
                actions items))
         (push (list :goal goal :actions actions) parsed)))
     (list :instructions instructions :stages (nreverse parsed))))
@@ -1958,7 +1997,9 @@ Return a test result on a confident verdict, or nil to use chat."
 (defconst llm-test--decision-observation-guide
   "The frame is the current observation. Window lines are visible display text. \
 A newline character at the end of an entry is a hard buffer newline; entries \
-without it indicate visual wrapping. Point is a character offset. The active \
+without it indicate visual wrapping. Point is a character offset; point-line \
+is the logical line number (starting at 1), point-column the column, and \
+point-line-text the visible text at point. The active \
 minibuffer reports its prompt and literal input. An input-request describes a \
 single-key prompt, such as a confirmation, even without an active minibuffer. \
 Its prompt is the echo-area text while the command waits for a key. Older observations in the \
@@ -1973,7 +2014,7 @@ the lines array then provides complete evidence about hard newlines and wrapping
 
 (defun llm-test--run-stage-decision-test
     (provider emacs-info setup test plan)
-  "Execute PLAN's ordered milestones through decision PROVIDER."
+  "Execute PLAN through PROVIDER in EMACS-INFO for SETUP and TEST."
   (let ((stages (plist-get plan :stages))
         (stage-index 0) (action-index 0) (verified nil)
         (history nil) (result nil) (running t) (step 0)
@@ -2016,6 +2057,12 @@ the lines array then provides complete evidence about hard newlines and wrapping
                           ('minibuffer-input active)
                           ((or 'buffer-input 'command)
                            (not (or active key-request)))
+                          ('key
+                           (pcase (nth 4 next)
+                             ("buffer" (not (or active key-request)))
+                             ("minibuffer" active)
+                             ("key-prompt" key-request)
+                             (_ t)))
                           (_ t))))
              (choices
               (if next
@@ -2026,7 +2073,7 @@ the lines array then provides complete evidence about hard newlines and wrapping
                                          (1+ action-index) (length operations)
                                          (car next) (cadr next) (nth 2 next)))))
                    (when (nth 3 next)
-                     '((skip . "Skip this optional action because its condition is absent or its intended effect is already satisfied")))
+                     '((skip . "Skip this optional response because its prompt is absent, or this positioning action because point is already at its exact named destination")))
                    '((unobserved . "Handoff: the next planned action cannot progress this observed state")))
                 (append
                  (cl-loop for check in checks for i from 0
@@ -2060,7 +2107,7 @@ the lines array then provides complete evidence about hard newlines and wrapping
                        :name 'action :choices choices
                        :instructions
                        (if next
-                           "Choose the next planned user action when applicable. Skip only an explicitly optional action whose condition is absent. Handoff if the planned action is inappropriate. This is a distinct operation occurrence: execute it even if the same command was used in an earlier occurrence. Use the remaining sequence to understand its purpose."
+                           "Choose the next planned user action when applicable. For positioning, compare the named destination with point-line and point-line-text. Skip only an explicitly optional response whose prompt is absent or positioning already at its exact destination. Handoff if the planned action is inappropriate. This is a distinct operation occurrence: execute it even if the same command was used in an earlier occurrence. Use the remaining sequence to understand its purpose."
                          "Choose Verify for an assertion supported by the current frame and action history, Fail for an observed contradiction, or Handoff for unavailable evidence. Judge only this milestone, not a future or past state.")))
                 context)))
              (choice (and (llm-decision-choice-p answer)
