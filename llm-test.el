@@ -1535,6 +1535,11 @@ An ambiguous audit still requires checks during execution."
              :true-description "Every required part is included; equivalent user actions are allowed."
              :false-description "A specific required part is missing.")
             (make-llm-question-bool
+             :name 'ordering
+             :instructions "Does the chronological procedure preserve every explicit then, before, and after dependency in the original setup and test? Mode activation can change earlier command behavior, so do not reorder it past an explicit dependency."
+             :true-description "Every specified prerequisite occurs before its dependent operation"
+             :false-description "A concrete explicit ordering dependency is reversed")
+            (make-llm-question-bool
              :name 'behavior
              :instructions "Do the planned commands, prompt replies, and input formats agree with the native command help? Inspect delimiters, ordinary versus prefix-argument behavior, and conditional prompts."
              :true-description "The procedure uses documented command effects and valid input formats"
@@ -1552,6 +1557,8 @@ An ambiguous audit still requires checks during execution."
                    "Preserve every original assertion and input constraint exactly; remove contradictory input or checks")
                   ('coverage
                    "Include every required setup, operation, prompt confirmation and expected result")
+                  ('ordering
+                   "Preserve every explicit then/before/after dependency in the original setup and test; do not enable a mode before setup operations that the original requires first")
                   (_ "Correct the command behavior and input format using native help. Check delimiter syntax and whether a command really prompts; do not assume space-separated replies are valid"))
                 problems))))
     (when problems (mapconcat #'identity problems "; "))))
@@ -1577,7 +1584,10 @@ EMACS-INFO supplies native command help and validation inventories."
             "ONCE. The checks are assertions about the observed state AFTER "
             "that sequence completes. Checks never execute commands or confirm "
             "prompts. Include every setup action and every expected result. "
-            "Check intermediate results in the stage where they are visible. "
+            "Preserve explicit then/before/after order in setup and test. "
+            "Enabling a feature earlier can remap commands that must run first. "
+            "Check intermediate results before dismissing their UI, in the "
+            "stage where they are visible. "
             "Copy the original expected assertions verbatim where possible. "
             "Keep each check to one observable fact. Do not invent computed "
             "length, column, or arithmetic assertions absent from the test. "
@@ -2128,6 +2138,7 @@ or transient matches."
   (let ((stages (plist-get plan :stages))
         (stage-index 0) (action-index 0) (verified nil)
         (history nil) (result nil) (running t) (step 0)
+        (last-transient nil)
         (print-escape-newlines t))
     (llm-test--eval-in-emacs
      emacs-info
@@ -2178,6 +2189,16 @@ or transient matches."
                              ("key-prompt" key-request)
                              (_ t)))
                           (_ t))))
+             (_transient-observation
+              (let ((current (list (alist-get 'minibuffer frame) key-request)))
+                (when (and (not (equal current last-transient))
+                           (or active key-request
+                               (alist-get 'active (car last-transient))
+                               (cadr last-transient)))
+                  (push (format "Milestone %d, after operation %d: observed minibuffer %S; key prompt %S"
+                                (1+ stage-index) action-index
+                                (car current) key-request) history))
+                (setq last-transient current)))
              (choices
               (if next
                   (append
@@ -2225,7 +2246,7 @@ or transient matches."
                        :instructions
                        (if next
                            "Choose the next planned user action when applicable. For positioning, compare the named destination with point-line and point-line-text. Skip only an explicitly optional response whose prompt is absent or positioning already at its exact destination. Handoff if the planned action is inappropriate. This is a distinct operation occurrence: execute it even if the same command was used in an earlier occurrence. Use the remaining sequence to understand its purpose."
-                         "Choose Verify for an assertion supported by the current frame and action history, Fail for an observed contradiction, or Handoff for unavailable evidence. Judge only this milestone, not a future or past state.")))
+                         "Choose Verify for an assertion supported by the current frame and action history, Fail for an observed contradiction, or Handoff for unavailable evidence. Judge this milestone using its current frame and recorded observations. An intermediate assertion can be supported by the observation recorded before its UI was dismissed; do not require it to remain current.")))
                 context)))
              (choice (and (llm-decision-choice-p answer)
                           (llm-decision-choice-choice answer)))

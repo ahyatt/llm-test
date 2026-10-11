@@ -455,3 +455,18 @@ The first `latency-routing` launch was an invalid configuration pilot: the CLI
 label recorded latency but a failed harness edit left the actual request at
 throughput. Preserve it separately and rerun as `latency-routing-fixed`; do not
 use the mislabeled pilot to estimate latency routing.
+
+## Experiment 24: explicit ordering and retained transient UI evidence
+
+Hypothesis: audit explicit then/before/after dependencies before executing.
+One Fido draft enabled completion before creating the buffers, reversing the
+setup's explicit order and changing the buffer-creation interaction. Preserve
+these dependencies generally; do not hard-code a Fido setup path.
+
+Retain compact observed minibuffer and key-prompt transitions in the action
+history. Another Fido draft checked TAB completion only after RET had closed the
+minibuffer. The agent had seen the completed input but discarded that evidence.
+Verified intermediate facts may be supported by their recorded observation,
+without pretending that an old prompt is the current frame. Full frame snapshots
+still remain in debug logs. Target both Fido workflows without fallback while
+preserving the prior accuracy.
