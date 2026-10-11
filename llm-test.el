@@ -1634,6 +1634,11 @@ outcome in that goal. For example, typing text, navigating, replacing, and
 answering prompts belong together when the test only verifies the final text.
 Do not add goals to visit or inspect objects the setup states already exist.
 Those are supplied preconditions, not additional requested runtime work.
+Keep each editing goal focused on one target and one meaningful change. Split
+when the target changes: moving one item and editing another are different goals,
+not one ambiguous compound goal. This does not mean one goal per keystroke or
+prompt. Navigation, prompt replies, and recovery remain freely chosen within
+the focused goal.
 The setup goal must include evidence that all requested setup operations happened,
 not merely a current buffer or mode that can be reached while skipping them.
 
@@ -2602,13 +2607,16 @@ Only returns proposals: chat never executes operations or changes assertions."
      (format "command/Run %s interactively, without arguments; respond separately if it opens a prompt"
              (cadr action)))
     ('key
-     (format "key/Send %s to %s%s"
+     (format "key/Send %s to %s%s%s"
              (cadr action) (or (nth 4 action) "the current UI")
              (if-let* ((binding
                         (or (nth 5 action)
                             (alist-get (intern (cadr action))
                                        (alist-get 'key-bindings frame)))))
-                 (format " (currently %s)" binding) "")))))
+                 (format " (currently %s)" binding) "")
+             (if (and (equal (nth 4 action) "buffer") (not (nth 5 action)))
+                 (format "; suggested purpose: %s. Acts at the CURRENT cursor or UI; it does not automatically find that target"
+                         (nth 2 action)) "")))))
 
 (defun llm-test--free-action-catalog (emacs-info stage pool frame)
   "Combine STAGE suggestions, POOL inputs and native UI bindings for FRAME."
@@ -2714,9 +2722,11 @@ Requests missing choices from chat without exposing execution tools."
              (check (nth check-index checks))
              (suggested (seq-remove (lambda (a) (eq (car a) 'verify))
                                     (plist-get stage :actions)))
-             (next-suggestion
+             (next-suggestion-index
               (cl-loop for a in suggested for i from 0
-                       unless (memq i completed-suggestions) return a))
+                       unless (memq i completed-suggestions) return i))
+             (next-suggestion (and next-suggestion-index
+                                   (nth next-suggestion-index suggested)))
              (observation (llm-test--free-observation frame))
              (catalog (llm-test--free-action-catalog
                        emacs-info stage pool frame))
@@ -2730,6 +2740,8 @@ Requests missing choices from chat without exposing execution tools."
                (cl-loop for a in catalog for i from 0
                         collect (cons (intern (format "a%d" i))
                                       (llm-test--free-action-label a frame)))
+               (when next-suggestion
+                 '((skip . "Skip the NEXT route suggestion because its precise purpose is already satisfied or its reply prompt is absent; only the guidance advances, original requirements remain mandatory")))
                (when (< extensions llm-test-decision-max-extensions)
                  '((extend . "Request new actions or EXACT literal input from chat: the needed visible value is not present among the input choices, or an operation is missing")))
                '((stuck . "Stop: no useful operation remains and the goal cannot be judged")))))
@@ -2782,6 +2794,9 @@ Requests missing choices from chat without exposing execution tools."
                     (< confidence llm-test-decision-min-confidence))
             (setq choice 'extend))
           (pcase choice
+            ('skip
+             (push next-suggestion-index completed-suggestions)
+             (push (format "Skipped route suggestion: %S" next-suggestion) history))
             ('stuck
              (setq result (make-llm-test-result
                            :passed-p nil :reason "No useful action remains")))

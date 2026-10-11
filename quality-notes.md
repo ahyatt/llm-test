@@ -828,3 +828,18 @@ boolean gate that can disagree and drive work past an already satisfied mileston
 Keep the actual-operation ledger, advisory route, native alternatives, canonical
 labels, and runtime catalog expansion. Repeat the three failing/novel workflows;
 if promising, confirm the original eleven and both exploration cases twice.
+
+F14 result: 2/3 correct. Both unfamiliar UI workflows passed, each with one
+catalog request and no chat tool execution. Subtree editing demoted the wrong
+heading after a compound goal changed editing targets. Route guidance also
+could not advance past an already satisfied positioning suggestion.
+
+## F15: focused editing goals and explicitly skippable guidance
+
+Hypothesis: a goal should focus on one editing target and meaningful change,
+while navigation/prompts remain flexible. Split goals when targets change,
+without returning to a fixed keystroke script. Allow TypeSafe to skip a route
+suggestion whose purpose is already fulfilled or whose reply UI is absent;
+this only advances guidance, leaving all operations available. Buffer-context
+key labels retain suggested purpose but explicitly act at the current cursor,
+so the label cannot imply automatic targeting of a named item.
