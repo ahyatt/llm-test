@@ -300,3 +300,13 @@ prompt wording generally. Describe prompt purpose and context unless the YAML
 explicitly requires exact text. Remind the planner to use native input formats
 and delimiters rather than assume completion readers accept space-separated
 values.
+
+## Experiment 16: complete mode observations and current-state recency
+
+Hypothesis: include named modes from the specification and M-x inputs, not only
+command actions. The prior Ido run enabled the mode through M-x but its global
+mode indicator was missing, causing a needless handoff. Put past history before
+the current milestone and frame, preserving the entire history while making
+current evidence the last information seen. A repeated goto-line at a new
+milestone was appropriate but low-confidence; current-state recency should
+reduce confusion with an earlier occurrence without lowering thresholds.

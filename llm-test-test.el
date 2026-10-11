@@ -136,6 +136,32 @@ function concatenates them into a single string."
         (should (= (length contexts) 4))
                (should (string-match-p "Verify.*Alpha visible" (car contexts)))))))
 
+(ert-deftest llm-test-stage-skips-absent-prompt-responses ()
+  "A conditional confirmation cannot become a newline in the main buffer."
+  (let ((calls 0))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
+               (lambda (&rest _) "\"{\\\"minibuffer\\\":{\\\"active\\\":false}}\""))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (&rest _) (ert-fail "Executed an absent prompt reply")))
+              ((symbol-function 'llm-decide)
+               (lambda (_ questions _context)
+                 (cl-incf calls)
+                 (when (= calls 1)
+                   (should-not
+                    (assq 'execute (llm-question-choice-choices
+                                    (car questions)))))
+                 (list (cons 'action (make-llm-decision-choice
+                                      :choice (if (= calls 1) 'skip 'v0)
+                                      :confidence 0.95))))))
+      (should
+       (llm-test-result-passed-p
+        (llm-test--run-decision-test
+         nil nil "" ""
+         '(:instructions "Confirm if prompted"
+           :stages ((:goal "Action complete"
+                     :actions ((key "RET" "Confirm" t "minibuffer")
+                               (verify "Action complete" "Check" nil nil)))))))))))
+
 (ert-deftest llm-test-stage-unavailable-evidence-hands-off ()
   "Unavailable evidence must not become an observed contradiction."
   (cl-letf (((symbol-function 'llm-test--eval-in-emacs)

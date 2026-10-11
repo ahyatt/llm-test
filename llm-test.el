@@ -2029,13 +2029,18 @@ the lines array then provides complete evidence about hard newlines and wrapping
                                        when (eq (car action) 'key)
                                        collect (cadr action))))
              (delete-dups
-              (cl-loop for stage in stages
-                       append (cl-loop for action in (plist-get stage :actions)
-                                       when (and (eq (car action) 'command)
-                                                 (string-suffix-p
-                                                  "-mode" (symbol-name
-                                                           (cadr action))))
-                                       collect (cadr action))))))
+              (append
+               (llm-test--decision-named-commands (concat setup "\n" test))
+               (cl-loop for stage in stages
+                        append
+                        (cl-loop for action in (plist-get stage :actions)
+                                 for value = (cadr action)
+                                 for name = (if (symbolp value)
+                                                (symbol-name value) value)
+                                 when (and (memq (car action)
+                                                 '(command minibuffer-input))
+                                           (string-suffix-p "-mode" name))
+                                 collect (intern name)))))))
     (while (and running (< step llm-test-decision-max-actions))
       (cl-incf step)
       (let* ((state (read (llm-test--eval-in-emacs
@@ -2086,18 +2091,18 @@ the lines array then provides complete evidence about hard newlines and wrapping
                                                     (cadr check))))
                  '((unobserved . "Handoff: required evidence is not visible; neither Verify nor Fail is justified")))))
              (context
-              (format "%s\nSetup:\n%s\nTest:\n%s\nPlan instructions:\n%s\nMilestone %d/%d: %s\nCompleted operations in this milestone: %d/%d\nOrdered operations in this milestone:\n%s\nCurrent frame:\n%s\nFull action and judgment history:\n%s"
+              (format "%s\nSetup:\n%s\nTest:\n%s\nPlan instructions:\n%s\nPrevious action and judgment history (past observations):\n%s\nCURRENT milestone %d/%d: %s\nCompleted operations in this milestone: %d/%d\nOrdered operations in this milestone:\n%s\nCURRENT frame:\n%s"
                       llm-test--decision-observation-guide setup test
-                      (plist-get plan :instructions) (1+ stage-index)
-                      (length stages) (plist-get stage :goal) action-index
+                      (plist-get plan :instructions)
+                      (mapconcat #'identity (reverse history) "\n")
+                      (1+ stage-index) (length stages) (plist-get stage :goal) action-index
                       (length operations)
                       (cl-loop for op in operations for i from 0
                                concat (format "%d [%s] %S\n" (1+ i)
                                               (cond ((< i action-index) "done")
                                                     ((= i action-index) "next")
                                                     (t "pending")) op))
-                      state
-                      (mapconcat #'identity (reverse history) "\n")))
+                      state))
              (answer
               (alist-get
                'action
