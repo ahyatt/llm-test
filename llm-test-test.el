@@ -205,8 +205,37 @@ function concatenates them into a single string."
                (lambda (_ _ success _)
                  (funcall success (json-serialize `(:actions ,(vector item))))))
               ((symbol-function 'llm-test--planning-reference)
-               (lambda (&rest _) '(:commands ("eval-expression")))))
+               (lambda (&rest _) '(:commands ("eval-expression"))))
+              ((symbol-function 'llm-test--decision-key-actions)
+               (lambda (_) nil)))
       (should-error (llm-test--extend-decision-catalog nil nil "")))))
+
+(ert-deftest llm-test-free-plan-declares-unknown-input ()
+  "A runtime input declaration is preserved but is never executable."
+  (let* ((llm-test-free-decision-actions t)
+         (plan (llm-test--parse-action-plan
+                "{\"instructions\":\"Discover token\",\"stages\":[{\"goal\":\"Accepted\",\"actions\":[{\"kind\":\"request-input\",\"value\":\"Visible token\",\"description\":\"Enter token\",\"context\":\"minibuffer\",\"optional\":false}],\"checks\":[\"Accepted\"]}]}"))
+         (action (car (plist-get (car (plist-get plan :stages)) :actions))))
+    (should (eq (car action) 'request-input))
+    (should-not (llm-test--free-action-applicable-p
+                 action '((minibuffer . ((active . t))))))))
+
+(ert-deftest llm-test-catalog-extension-retains-valid-proposals ()
+  "An invented command does not discard a valid runtime input proposal."
+  (cl-letf (((symbol-function 'llm-capabilities)
+             (lambda (_) '(json-response)))
+            ((symbol-function 'llm-test--planning-reference)
+             (lambda (&rest _) '(:commands ("next-line"))))
+            ((symbol-function 'llm-test--decision-key-actions)
+             (lambda (_) nil))
+            ((symbol-function 'llm-chat-async)
+             (lambda (_ prompt success _)
+               (should-not (llm-chat-prompt-tools prompt))
+               (funcall success
+                        "{\"actions\":[{\"kind\":\"command\",\"value\":\"invented\",\"description\":\"Bad\",\"context\":\"buffer\"},{\"kind\":\"minibuffer-input\",\"value\":\"runtime-token\",\"description\":\"Enter observed token\",\"context\":\"minibuffer\"}]}"))))
+    (should (equal (llm-test--extend-decision-catalog nil nil "")
+                   '((minibuffer-input "runtime-token"
+                                       "Enter observed token" nil "minibuffer"))))))
 
 (ert-deftest llm-test-stage-retains-dismissed-prompt-evidence ()
   "Verification retains observed input after confirming closes the prompt."

@@ -1358,8 +1358,11 @@ PRESERVE-ACTIONS keeps repeated operations."
               (push (list 'command (intern kind) (format "Execute %s" kind)) actions)
               (push (list 'minibuffer-input value (format "Enter %s" value)) actions)
               (setq kind "key" value "RET" description "Confirm minibuffer input"))
-            (unless (and (member kind '("key" "buffer-input" "minibuffer-input"
-					"command" "verify" "fail" "judge"))
+            (unless (and (member kind
+                                 (append '("key" "buffer-input" "minibuffer-input"
+                                           "command" "verify" "fail" "judge")
+                                         (when llm-test-free-decision-actions
+                                           '("request-input"))))
 			 (stringp value) (< 0 (length value) 4001)
 			 (stringp description) (< 0 (length description) 501)
 			 (or (not (equal kind "command"))
@@ -1586,6 +1589,17 @@ EMACS-INFO supplies native command help and validation inventories."
   (let* ((llm-warn-on-nonfree nil)
          (reference (llm-test--planning-reference emacs-info setup test))
          (schema (copy-tree llm-test--action-plan-response-schema t))
+         (_free-schema
+          (when llm-test-free-decision-actions
+            (let* ((stage (plist-get (plist-get
+                                     (plist-get schema :properties) :stages)
+                                    :items))
+                   (action (plist-get (plist-get
+                                      (plist-get stage :properties) :actions)
+                                     :items))
+                   (kind (plist-get (plist-get action :properties) :kind)))
+              (setf (plist-get kind :enum)
+                    (vconcat (plist-get kind :enum) ["request-input"])))))
          (prompt
           (llm-make-chat-prompt
            (format "Setup:\n%s\n\nTest:\n%s\n\nNative mode commands and documentation:\n%s"
@@ -1683,8 +1697,11 @@ EMACS-INFO supplies native command help and validation inventories."
                " This run supports free decision exploration and runtime "
                "catalog expansion. Stages are ordered goals; their operations "
                "are useful suggestions, not mandatory scripts. For values "
-               "known only after a UI opens, OMIT the unknown literal input "
-               "rather than inventing it. The decision agent can request "
+               "known only after a UI opens, use kind=request-input with "
+               "value describing the needed visible value and its input context. "
+               "This declares a missing runtime input; it does not execute "
+               "typing. Never emit empty or invented placeholder text. "
+               "The decision agent can request "
                "additional actions and literal text from chat after observing "
                "the UI. Include the requested observable assertions and "
                "useful initial operations, even when the route is uncertain.")))
@@ -2356,6 +2373,10 @@ Only returns proposals: chat never executes operations or changes assertions."
   (unless (memq 'json-response (llm-capabilities provider))
     (error "Catalog provider does not advertise JSON schema support"))
   (let* ((llm-warn-on-nonfree nil)
+         (reference (llm-test--planning-reference emacs-info "" context))
+         (context (format "%s\nActive native key commands:\n%S\nNative help:\n%s"
+                          context (llm-test--decision-key-actions emacs-info)
+                          (plist-get reference :docs)))
          (prompt
           (llm-make-chat-prompt
            context
@@ -2396,8 +2417,7 @@ Only returns proposals: chat never executes operations or changes assertions."
     (llm-test--log "[Catalog extension response] %s" response)
     (let* ((object (json-parse-string response :object-type 'alist
                                     :array-type 'list))
-           (items (alist-get 'actions object))
-           (reference (llm-test--planning-reference emacs-info "" "")))
+           (items (alist-get 'actions object)))
       (unless (and (listp items) (< 0 (length items) 17))
         (error "Catalog extension requires 1 to 16 actions"))
       (dolist (item items)
@@ -2407,36 +2427,44 @@ Only returns proposals: chat never executes operations or changes assertions."
                              '("buffer" "minibuffer" "key-prompt")))
           (error "Invalid extension operation or context: %S" item)))
       ;; Reuse the defensive parser, supplying an internal dummy check.
-      (let* ((parsed
-              (llm-test--parse-stage-plan
-               `(("instructions" . "Additional choices")
-                 ("stages" . ((("goal" . "Additional choices")
-                               ("actions" . ,items)
-                               ("checks" . ("Internal validation"))))))))
-             (actions (seq-filter
-                       (lambda (a) (not (eq (car a) 'verify)))
-                       (plist-get (car (plist-get parsed :stages)) :actions))))
-        (dolist (action actions)
-          (pcase (car action)
-            ('command
-             (unless (member (symbol-name (cadr action))
-                             (plist-get reference :commands))
-               (error "Unknown extension command: %s" (cadr action))))
-            ('key
-             (if (equal (nth 4 action) "key-prompt")
-                 (unless (= (length (kbd (cadr action))) 1)
-                   (error "Prompt reply must be one key"))
-               (let ((binding
-                      (read (llm-test--eval-in-emacs
-                             emacs-info
-                             (format "(let ((binding (key-binding (kbd %S))))
-                                        (and (commandp binding) binding))"
-                                     (cadr action))))))
-                 (unless (and (symbolp binding) binding
-                              (llm-test--user-command-p (symbol-name binding)))
-                   (error "Unavailable or evaluation key: %s"
-                          (cadr action))))))))
-        actions))))
+      (let (accepted)
+        (dolist (item items)
+          (condition-case err
+              (let* ((parsed
+                      (llm-test--parse-stage-plan
+                       `(("instructions" . "Additional choices")
+                         ("stages" . ((("goal" . "Additional choices")
+                                       ("actions" . (,item))
+                                       ("checks" . ("Internal validation"))))))))
+                     (action (car (plist-get
+                                   (car (plist-get parsed :stages)) :actions))))
+                (pcase (car action)
+                  ('command
+                   (unless (member (symbol-name (cadr action))
+                                   (plist-get reference :commands))
+                     (error "Unknown command: %s" (cadr action))))
+                  ('key
+                   (if (equal (nth 4 action) "key-prompt")
+                       (unless (= (length (kbd (cadr action))) 1)
+                         (error "Prompt reply must be one key"))
+                     (let ((binding
+                            (read (llm-test--eval-in-emacs
+                                   emacs-info
+                                   (format
+                                    "(let ((binding (key-binding (kbd %S))))
+                                       (and (commandp binding) binding))"
+                                    (cadr action))))))
+                       (unless (and (symbolp binding) binding
+                                    (llm-test--user-command-p
+                                     (symbol-name binding)))
+                         (error "Unavailable or evaluation key: %s"
+                                (cadr action)))))))
+                (push action accepted))
+            (error
+             (llm-test--log "[Rejected catalog proposal] %S: %s"
+                            item (error-message-string err)))))
+        (unless accepted (error "Catalog extension contained no valid operations"))
+        (nreverse accepted)))))
 
 (defun llm-test--free-action-applicable-p (action frame)
   "Whether ACTION's declared input context agrees with FRAME."
@@ -2559,7 +2587,7 @@ Requests missing choices from chat without exposing execution tools."
                   (make-llm-question-choice
                    :name 'action :choices choices
                    :instructions
-                   "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Suggestions are not a fixed sequence: navigate, recover, inspect help or use native UI actions as needed. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. A key may have different effects in different modes. Request expansion only when necessary input or operations are missing."))
+                   "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Suggestions are not a fixed sequence, but normally complete their prerequisites before later actions. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. A key may have different effects in different modes. Request expansion only when necessary input or operations are missing."))
                  context))
                (verdict (alist-get 'verdict answers))
                (answer

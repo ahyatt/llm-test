@@ -153,9 +153,10 @@
             "(and (not (active-minibuffer-window))
                   (equal (buffer-name) \"*Exploration Panel*\")
                   (string-match-p \"Access granted\" (buffer-string))
-                  llm-test-quality-panel-token)")
+                  llm-test-quality-panel-granted)")
            (`("UI exploration" . 2)
             "(and (get-buffer \"*Buffer List*\")
+                  llm-test-quality-menu-selected
                   (equal (buffer-name) llm-test-quality-target-name)
                   (string-match-p \"Found by exploring\" (buffer-string)))")
            (_ (error "No independent oracle for %s/%s" name index)))))

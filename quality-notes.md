@@ -644,3 +644,21 @@ them. Add two real-provider exploration scenarios: a new interactive panel
 requiring a fresh runtime token, and Buffer Menu selection of a dynamically
 named buffer. Their fixtures are initialized before execution; the agent only
 uses ordinary UI actions, and independent oracles never drive it.
+
+F3 pilot result: 0/3 correct. Goal readiness progressed through query-replace
+prompts, but free selection skipped the explicitly requested beginning-of-buffer
+operation. Runtime expansions then included invented commands, causing entire
+catalogs to be rejected. The unknown-token planner emitted an empty literal
+placeholder, which correctly failed validation before execution. Preserve these
+runs in `quality/runs/free-readiness-pilot/`.
+
+## F4: declared unknown inputs and native proposal filtering
+
+Hypothesis: give the planner a non-executable request-input declaration for
+values only discoverable at runtime. Preserve their purpose and context without
+allowing placeholder typing. Give catalog expansion actual UI command names and
+help; validate each proposal and retain valid alternatives while logging rejected
+ones. Preserve fixed assertions regardless of proposal errors. Remind free
+selection that explicit setup and positioning prerequisites precede commands.
+Strengthen the exploration oracles to require genuine token acceptance and a
+native Buffer Menu selection, rather than only the final displayed text/buffer.
