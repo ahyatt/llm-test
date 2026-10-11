@@ -737,3 +737,27 @@ current-goal prerequisites have completed, never requiring future goals first.
 Keep freedom to use equivalent routes. Reinforce outcome-based planning and native
 navigation spelling, canonicalize physically equivalent key notation (C-m/RET),
 and count/time runtime expansions separately from initial planning.
+
+F8 full result: 13/26 correct, six catalog requests, median 11.8 seconds.
+Fast failed runs make that median uninformative as a speed win. Free planning
+and unconstrained selection skipped prerequisites and generated unnecessary
+intermediate checks. This version is substantially less reliable than the
+preserved ordered baseline.
+
+F9 findings: the requirements question caught missing Ido buffer creation, but
+free action selection still enabled Ido before creating the remaining buffers.
+An arbitrary 0.8 boolean gate also vetoed a correct Org result at probability
+0.78 while its assertion verdict strongly preferred Verify. This introduced a
+stricter second threshold without resolving the route-selection issue.
+
+## F10: advisory next operation with unrestricted alternatives
+
+Hypothesis: preserve a suggested default route while leaving all native and
+proposed alternatives available. Track suggestion occurrences, not just repeated
+command counts; show the next suggestion as guidance. Native key equivalents
+can satisfy command suggestions. This should prevent premature mode activation
+while retaining exploration and runtime expansion. Interpret the requirements
+boolean by its preferred truth value (>0.5), alongside the existing 0.35 verdict
+selection confidence, rather than adding an arbitrary high duplicate gate.
+Canonicalize physically equivalent key notation and ordinary names such as
+Enter/Return to RET, avoiding needless plan rejection over spelling.

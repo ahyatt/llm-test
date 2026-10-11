@@ -1333,6 +1333,15 @@ When PLAN is non-nil, use its proposed input instead of sample input."
         (push action actions)))
     (nreverse actions)))
 
+(defun llm-test--canonical-key (value)
+  "Return canonical Emacs key notation for VALUE, including common key names."
+  (key-description
+   (kbd (pcase (downcase value)
+          ((or "enter" "return") "RET")
+          ("tab" "TAB") ("space" "SPC")
+          ("escape" "ESC") ("backspace" "DEL")
+          (_ value)))))
+
 (defun llm-test--parse-action-plan (response &optional _setup preserve-actions)
   "Validate RESPONSE as instructions and a bounded user action catalog.
 SETUP is reserved for compatibility.
@@ -1377,7 +1386,7 @@ PRESERVE-ACTIONS keeps repeated operations."
                              (condition-case nil (kbd value) (error nil))))
               (error "Invalid planned action: %S" item))
             (when (equal kind "key")
-              (setq value (key-description (kbd value))))
+              (setq value (llm-test--canonical-key value)))
             (push (list (intern kind)
 			(if (equal kind "command") (intern value) value)
 			description) actions)))
@@ -2583,7 +2592,7 @@ Only returns proposals: chat never executes operations or changes assertions."
                         (list (list 'key (car binding)
                                     (format "Native %s (%s)"
                                             (cdr binding) (car binding))
-                                    nil context)))))))
+                                    nil context (intern (cdr binding)))))))))
     (let (seen result)
       (dolist (action actions)
         (when (and (llm-test--free-action-applicable-p action frame)
@@ -2619,6 +2628,15 @@ Only returns proposals: chat never executes operations or changes assertions."
              (cl-count (seq-take action 2) executed :test #'equal)))
    (seq-remove (lambda (a) (eq (car a) 'verify)) suggestions) "\n"))
 
+(defun llm-test--free-suggestion-matches-p (suggestion action)
+  "Whether ACTION implements SUGGESTION for advisory progress tracking."
+  (or (equal (seq-take suggestion 2) (seq-take action 2))
+      (and (eq (car suggestion) 'command) (eq (car action) 'key)
+           (eq (cadr suggestion) (nth 5 action)))
+      (and (eq (car suggestion) 'request-input)
+           (memq (car action) '(buffer-input minibuffer-input))
+           (equal (nth 4 suggestion) (nth 4 action)))))
+
 (defun llm-test--run-free-decision-test
     (provider emacs-info setup test plan)
   "Let PROVIDER pursue PLAN goals freely through EMACS-INFO.
@@ -2628,6 +2646,7 @@ Requests missing choices from chat without exposing execution tools."
                                append (plist-get stage :actions)))
          (pool nil)
          (stage-index 0) (check-index 0) (step 0) (extensions 0)
+         (completed-suggestions nil)
          (history nil) (executed nil) (seen nil) (last-observation nil)
          (last-state nil) (result nil)
          (print-escape-newlines t))
@@ -2652,6 +2671,11 @@ Requests missing choices from chat without exposing execution tools."
              (checks (seq-filter (lambda (a) (eq (car a) 'verify))
                                  (plist-get stage :actions)))
              (check (nth check-index checks))
+             (suggested (seq-remove (lambda (a) (eq (car a) 'verify))
+                                    (plist-get stage :actions)))
+             (next-suggestion
+              (cl-loop for a in suggested for i from 0
+                       unless (memq i completed-suggestions) return a))
              (observation (llm-test--free-observation frame))
              (catalog (llm-test--free-action-catalog
                        emacs-info stage pool frame))
@@ -2677,14 +2701,14 @@ Requests missing choices from chat without exposing execution tools."
                         (1+ stage-index) observation) history))
         (setq last-observation observation last-state state)
         (let* ((context
-                (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations with ACTUAL execution counts (alternatives, not a fixed script):\n%s\nPast EXECUTED actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nCURRENT assertion: %s\nCURRENT frame:\n%s"
+                (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations with ACTUAL execution counts (alternatives, not a fixed script):\n%s\nPast EXECUTED actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nCURRENT assertion: %s\nNEXT SUGGESTED operation (guidance, not a restriction): %S\nCURRENT frame:\n%s"
                         llm-test--decision-observation-guide setup test
                         (plist-get plan :instructions)
                         (llm-test--free-operation-ledger
                          (plist-get stage :actions) executed)
                         (mapconcat #'identity (reverse history) "\n")
                         (1+ stage-index) (length stages) (plist-get stage :goal)
-                        (cadr check) state))
+                        (cadr check) next-suggestion state))
                (answers
                 (llm-decide
                  provider
@@ -2707,13 +2731,13 @@ Requests missing choices from chat without exposing execution tools."
                   (make-llm-question-choice
                    :name 'action :choices choices
                    :instructions
-                   "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Suggestions are not a fixed sequence, but normally complete their prerequisites before later actions. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. Before a row-, heading-, or selection-dependent command, compare point-line-text with the requested target. Navigate when the cursor is on another item; do not activate the wrong row. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing."))
+                   "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Prefer the NEXT SUGGESTED operation when appropriate, but you are free to choose any alternative when the observed UI requires exploration or recovery, or the purpose is already satisfied. Suggestions are not restrictions: normally complete prerequisites before dependent actions. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. Before a row-, heading-, or selection-dependent command, compare point-line-text with the requested target. Navigate when the cursor is on another item; do not activate the wrong row. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing."))
                  context))
                (requirements (alist-get 'requirements answers))
                (verdict (alist-get 'verdict answers))
                (answer
                 (if (and (llm-decision-bool-p requirements)
-                         (>= (llm-decision-bool-confidence requirements) 0.8)
+                         (> (llm-decision-bool-confidence requirements) 0.5)
                          (llm-decision-choice-p verdict)
                          (memq (llm-decision-choice-choice verdict) '(verify fail))
                          (>= (llm-decision-choice-confidence verdict)
@@ -2754,7 +2778,7 @@ Requests missing choices from chat without exposing execution tools."
              (cl-incf check-index)
              (when (= check-index (length checks))
                (cl-incf stage-index)
-               (setq check-index 0)
+               (setq check-index 0 completed-suggestions nil)
                (when (= stage-index (length stages))
                  (setq result (make-llm-test-result
                                :passed-p t
@@ -2767,6 +2791,14 @@ Requests missing choices from chat without exposing execution tools."
                (push (list stage-index observation (seq-take action 2)) seen)
                (condition-case err
                    (let ((outcome (llm-test--decision-act emacs-info action)))
+                     (when-let* ((index
+                                  (cl-loop for a in suggested for i from 0
+                                           when (and
+                                                 (not (memq i completed-suggestions))
+                                                 (llm-test--free-suggestion-matches-p
+                                                  a action))
+                                           return i)))
+                       (push index completed-suggestions))
                      (push (seq-take action 2) executed)
                      (push (format "Action %S => %s" action outcome) history)
                      (llm-test--log "[Free decision action] %S => %s" action outcome)
