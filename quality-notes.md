@@ -1045,3 +1045,31 @@ plan repair. Runtime chat extensions cannot repair immutable prerequisites.
 Prediction: fix both impossible-evidence failures while retaining B2's six
 correct targeted workflows. Repeat visual wrapping, Org TODO, and both novel
 UI workflows twice before freezing a full comparison.
+
+
+B3 pilot (`backbone-native-pilot`): **5/8 correct**, median 16.8 seconds.
+Visual wrapping and Org TODO passed twice. The panel passed once; the second
+run completed the UI but its M-x-launched command was never credited because
+only direct commands and key aliases were recognized. Both Buffer Menu runs
+failed an invented intermediate assertion that list-buffers selects its window;
+real Emacs only displays it. These are valid failures, not oracle defects.
+
+## B4: native invocation events and original assertions only
+
+Hypothesis: completion evidence must recognize real commands independently of
+launch route, and intermediate readiness must not manufacture test assertions.
+Record native interactive command names with monotonic sequence IDs, including
+M-x-selected commands while their own prompts remain active. Consume only new
+events in the current prerequisite phase; retain action metadata for ordinary
+key aliases. The observer records names, never arguments or hidden input.
+A native Emacs regression probe confirms the M-x invocation path.
+
+Prerequisite-only stages may have checks=[] and advance from their requirements.
+The overall plan must still contain original assertions. Keep checks for only
+results the original test explicitly asks to verify; use positive prerequisite
+evidence for necessary intermediate readiness. Do not turn preferred search
+strings, positioning keys or invented runtime names into mandatory work.
+Free navigation and tool-free catalog expansion remain available.
+
+Prediction: retain the visual/Org successes and recover both exploration
+workflows. Repeat the eight-run B3 pilot before a full frozen confirmation.

@@ -251,6 +251,43 @@ function concatenates them into a single string."
             "\"requirements\":[{\"kind\":\"mode-enabled\","
             "\"value\":\"Visual Line\"}]}]}"))))
 
+(ert-deftest llm-test-prerequisite-stages-do-not-invent-assertions ()
+  "A prerequisite-only stage retains empty checks; the plan needs real checks."
+  (let* ((plan (llm-test--parse-action-plan
+                (concat "{\"instructions\":\"Work\",\"stages\":["
+                        "{\"goal\":\"Setup\",\"actions\":[],\"checks\":[],"
+                        "\"requirements\":[{\"kind\":\"selected-buffer\","
+                        "\"value\":\"work\"}]},"
+                        "{\"goal\":\"Test\",\"actions\":[],\"checks\":[\"Text visible\"],"
+                        "\"requirements\":[]}]}")))
+         (stage (car (plist-get plan :stages))))
+    (should-not (plist-get stage :actions))
+    (should (equal (plist-get stage :requirements)
+                   '((selected-buffer "work"))))))
+
+(ert-deftest llm-test-native-command-events-credit-m-x-invocation ()
+  "Credit the command selected through M-x while its own prompt is active."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (progn
+          (llm-test--eval-in-emacs
+           info
+           "(progn
+              (defun llm-test-native-read ()
+                (interactive) (insert (read-string \"Native: \")))
+              (setq llm-test--record-command-events t
+                    unread-command-events
+                    (append (listify-key-sequence (kbd \"M-x\"))
+                            (string-to-list \"llm-test-native-read\")
+                            (listify-key-sequence (kbd \"RET\")))))")
+          (sleep-for 0.5)
+          (let ((frame (json-parse-string
+                        (llm-test--decision-frame info) :object-type 'alist)))
+            (should (alist-get 'active (alist-get 'minibuffer frame)))
+            (should (llm-test--prerequisite-evidence-p
+                     '(command "llm-test-native-read") frame nil))))
+      (llm-test--stop-emacs info))))
+
 (ert-deftest llm-test-free-prerequisites-lock-assertions-and-survive-skip ()
   "A premature model verdict cannot bypass evidence, even after a route skip."
   (let ((calls 0) (selected nil))
