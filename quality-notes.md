@@ -953,3 +953,47 @@ are clean; package lint retains the existing deprecated `cl` warning for the
 compatibility shim used by the sibling development `llm` dispatcher. No sibling
 `llm` files were changed. Private staged credentials are removed after the run;
 raw conversations remain available locally for inspection.
+
+
+# Prerequisite backbone experiments
+
+## Metrics and baseline
+
+Maximize agreement with independent scenario postconditions and keep false passes
+at zero. Measure original workflows and exploration separately, elapsed time,
+decision calls, and planning-only catalog requests. Preserve raw conversations.
+The frozen free baseline (`b6c470d`, implementation `570ace5`) is 19/22 correct
+on original workflows, 4/4 exploration, median 9.4 seconds overall, no false
+passes. Ordered execution remains preserved at `43ae4da` (22/22 original).
+
+## B1: typed prerequisite evidence before assertion eligibility
+
+Hypothesis: a small ordered backbone of actual prerequisites prevents premature
+terminal judgments while retaining free navigation, prompt replies, recovery,
+and catalog expansion. The planner emits typed requirements separately from
+suggested routes and original checks. Known buffer selections, mode states, and
+actual command/key/input events have generic controller evidence; other positive
+prerequisite outcomes can be acknowledged by the decision model. These do not
+rewrite assertions or evaluate generated predicates. A skip advances route
+guidance only. Assertion Verify/Fail is absent until prerequisites are complete.
+There is no second boolean gate competing with a terminal verdict.
+
+Requirements use new action events in their chronological phase; earlier commands
+cannot retroactively satisfy a later prerequisite. An invocation is evidence that
+a command was issued, not that its result succeeded. Outcomes still need frame
+facts or the original assertion. Unknown runtime text continues to come from
+schema-constrained chat proposals without tools or Elisp. Initial plans must
+include an explicit requirements list, including an empty list when appropriate.
+
+Prediction: fix both premature Fido setup failures; aim for at least 21/22 on the
+original suite with zero false passes and retain 4/4 exploration. The checkbox
+wrong-target problem may need separate grounding after this experiment. First
+repeat the checkbox and both Fido workflows twice, then broader confirmation.
+
+
+B1 startup correction: the first two `backbone-pilot` measurements failed before
+execution because the parser looked up a string field with `assoc` while native
+JSON decoding uses symbol keys. The planner did supply requirements. Stop that
+invalid pilot, retain its raw logs, add string/symbol-key regression coverage,
+and amend B1 before repeating as `backbone-pilot-fixed`. These are controller
+startup failures, not model correctness results.

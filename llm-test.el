@@ -1615,7 +1615,33 @@ An ambiguous audit still requires checks during execution."
 faithful checks. The decision model chooses its route from those suggestions
 and native UI bindings; it can explore help, recover from mistakes, and
 request additional actions or literal input from chat after observing the UI.
-Return JSON instructions and stages. Each stage has goal, actions, checks.
+Return JSON instructions and stages. Each stage has goal, actions, checks,
+and requirements. Requirements are an ORDERED backbone of actual prerequisites,
+not keystrokes. The controller does not offer assertion Verify or Fail until
+all requirements have completion evidence. Routes remain suggestions.
+
+For each explicitly required operation leading to the checks, add a requirement
+with kind and value. Kinds: selected-buffer (exact name, observed selected with
+no active minibuffer), mode-enabled (exact mode name in the frame), command
+(interactive name, actual invocation), key (exact explicitly requested binding),
+buffer-input or minibuffer-input (exact required literal), observed (a positive
+observable result when those precise evidence types cannot express it).
+Use command for required native editing operations, and selected-buffer for each
+buffer the setup requires visiting/creating. Include mode-enabled for required
+mode configuration. Do not represent entire compound setup as one observed fact.
+For example creating three named buffers then enabling a mode requires three
+selected-buffer requirements followed by command for that mode and mode-enabled.
+Only use observed for necessary positive prerequisite outcomes, never to repeat
+or replace an original assertion. Deliberately false assertions remain checks;
+their requirements describe performing the operation, not making the check true.
+Do not add requirements for guessed prompts, incidental highlights or navigation.
+Do not require unknown runtime literals; use command and observed outcome instead.
+Explicitly requested keys and literal inputs must retain their exact values.
+Do not add runtime requirements for already supplied startup facts.
+Requirements are acknowledged in order from new execution/frame evidence;
+previous commands are not retroactively credited to a later requirement.
+Each stage allows at most twelve requirements; an empty list is appropriate
+only when no runtime operation is needed before its assertions.
 
 Use a few broad milestones based on the actual setup and assertions in the
 test, not a milestone for every anticipated prompt. Do not invent transient
@@ -1696,14 +1722,28 @@ EMACS-INFO supplies native command help and validation inventories."
          (_free-schema
           (when llm-test-free-decision-actions
             (let* ((stage (plist-get (plist-get
-                                     (plist-get schema :properties) :stages)
-                                    :items))
-                   (action (plist-get (plist-get
-                                      (plist-get stage :properties) :actions)
+                                      (plist-get schema :properties) :stages)
                                      :items))
+                   (action (plist-get (plist-get
+                                       (plist-get stage :properties) :actions)
+                                      :items))
                    (kind (plist-get (plist-get action :properties) :kind)))
               (setf (plist-get kind :enum)
-                    (vconcat (plist-get kind :enum) ["request-input"])))))
+                    (vconcat (plist-get kind :enum) ["request-input"]))
+              (setf (plist-get (plist-get stage :properties) :requirements)
+                    '(:type "array" :maxItems 12
+                            :items
+                            (:type "object"
+                                   :properties
+                                   (:kind (:type "string"
+                                                 :enum ["selected-buffer" "mode-enabled" "command"
+                                                        "key" "buffer-input" "minibuffer-input"
+                                                        "observed"])
+                                          :value (:type "string"))
+                                   :required ["kind" "value"]
+                                   :additionalProperties :false)))
+              (setf (plist-get stage :required)
+                    ["goal" "actions" "checks" "requirements"]))))
          (prompt
           (llm-make-chat-prompt
            (format "Setup:\n%s\n\nTest:\n%s\n\nNative mode commands and documentation:\n%s"
@@ -1835,6 +1875,11 @@ EMACS-INFO supplies native command help and validation inventories."
       (error "Action planning returned no text"))
     (llm-test--log "[Planner response] %s" response)
     (let ((plan (llm-test--parse-action-plan response setup)))
+      (when (and llm-test-free-decision-actions
+                 (seq-some (lambda (stage)
+                             (not (plist-member stage :requirements)))
+                           (plist-get plan :stages)))
+        (error "Free plan requires explicit prerequisite lists"))
       ;; Validate even if a provider treats the JSON schema as advisory.
       (when reference
         (dolist (action
@@ -2234,7 +2279,33 @@ Return a test result on a confident verdict, or nil to use chat."
                      (error "Invalid action context: %S" context))
                    (append action (list optional context))))
                actions items))
-        (push (list :goal goal :actions actions) parsed)))
+        (let ((requirements (assoc "requirements" stage #'string=)))
+          (when requirements
+            (unless (and (listp (cdr requirements))
+                         (<= (length (cdr requirements)) 12))
+              (error "Stage requirements must be a list of at most 12 items"))
+            (setq requirements
+                  (mapcar
+                   (lambda (item)
+                     (let ((kind (alist-get "kind" item nil nil #'string=))
+                           (value (alist-get "value" item nil nil #'string=)))
+                       (unless (and (member kind
+                                            '("selected-buffer" "mode-enabled"
+                                              "command" "key" "buffer-input"
+                                              "minibuffer-input" "observed"))
+                                    (stringp value) (< 0 (length value) 20001))
+                         (error "Invalid prerequisite contract"))
+                       (when (and (equal kind "command")
+                                  (not (llm-test--user-command-p value)))
+                         (error "Unsafe prerequisite command: %s" value))
+                       (list (intern kind)
+                             (if (equal kind "key")
+                                 (llm-test--canonical-key value) value))))
+                   (cdr requirements)))
+            (push (list :goal goal :actions actions
+                        :requirements requirements) parsed))
+          (unless (assoc "requirements" stage #'string=)
+            (push (list :goal goal :actions actions) parsed)))))
     (list :instructions instructions :stages (nreverse parsed))))
 
 (defvar llm-test--decision-history nil
@@ -2686,6 +2757,42 @@ Only returns proposals: chat never executes operations or changes assertions."
            (memq (car action) '(buffer-input minibuffer-input))
            (equal (nth 4 suggestion) (nth 4 action)))))
 
+(defun llm-test--prerequisite-evidence-p (requirement frame action)
+  "Match REQUIREMENT against FRAME or the newly executed ACTION.
+Use only exported UI facts and actual operation events, never model-generated
+predicates.  Command scheduling is invocation evidence, not outcome evidence."
+  (let* ((kind (car requirement)) (value (cadr requirement))
+         (selected (alist-get 'selected-window frame))
+         (window (seq-find
+                  (lambda (w) (equal (alist-get 'number w)
+                                     (alist-get 'number selected)))
+                  (append (alist-get 'windows frame) nil))))
+    (pcase kind
+      ('selected-buffer
+       (and (not (alist-get 'active (alist-get 'minibuffer frame)))
+            (equal value (alist-get 'buffer selected))))
+      ('mode-enabled
+       (and window
+            (or (equal value (alist-get 'mode window))
+                (member value (append (alist-get 'minor-modes window) nil)))))
+      ('command
+       (and action
+            (equal value (if (eq (car action) 'command)
+                             (symbol-name (cadr action))
+                           (when (and (eq (car action) 'key) (nth 5 action))
+                             (symbol-name (nth 5 action)))))))
+      ((or 'key 'buffer-input 'minibuffer-input)
+       (and (eq kind (car action)) (equal value (cadr action)))))))
+
+(defun llm-test--free-action-with-binding (action frame)
+  "Attach the actual native command to key ACTION using FRAME evidence."
+  (if (and (eq (car action) 'key) (not (nth 5 action)))
+      (let ((binding (alist-get (intern (cadr action))
+                                (alist-get 'key-bindings frame))))
+        (if (and (stringp binding) (llm-test--user-command-p binding))
+            (append action (list (intern binding))) action))
+    action))
+
 (defun llm-test--run-free-decision-test
     (provider emacs-info setup test plan)
   "Let PROVIDER pursue PLAN goals freely through EMACS-INFO.
@@ -2696,7 +2803,7 @@ from chat without exposing execution tools."
                                append (plist-get stage :actions)))
          (pool nil)
          (stage-index 0) (check-index 0) (step 0) (extensions 0)
-         (completed-suggestions nil)
+         (completed-suggestions nil) (requirement-index 0) (last-action nil)
          (history nil) (executed nil) (seen nil) (last-observation nil)
          (last-state nil) (result nil)
          (print-escape-newlines t))
@@ -2704,7 +2811,7 @@ from chat without exposing execution tools."
      emacs-info
      (format "(setq llm-test--observed-keys '%S llm-test--observed-modes '%S)"
              (delete-dups (cl-loop for a in suggestions when (eq (car a) 'key)
-                                  collect (cadr a)))
+                                   collect (cadr a)))
              (delete-dups
               (append (llm-test--decision-named-commands (concat setup "\n" test))
                       (cl-loop for a in suggestions
@@ -2721,10 +2828,33 @@ from chat without exposing execution tools."
              (checks (seq-filter (lambda (a) (eq (car a) 'verify))
                                  (plist-get stage :actions)))
              (check (nth check-index checks))
+             (requirements (plist-get stage :requirements))
+             (_progress
+              (while (and (< requirement-index (length requirements))
+                          (llm-test--prerequisite-evidence-p
+                           (nth requirement-index requirements) frame last-action))
+                (let ((requirement (nth requirement-index requirements)))
+                  (push (format "Prerequisite %d complete from UI/event evidence: %S"
+                                (1+ requirement-index) requirement) history)
+                  (llm-test--log "[Prerequisite complete] %S" requirement)
+                  (unless (memq (car requirement) '(selected-buffer mode-enabled))
+                    (setq last-action nil)))
+                (cl-incf requirement-index)))
+             (pending-requirement (nth requirement-index requirements))
+             (verdict-choices
+              (cond
+               ((eq (car pending-requirement) 'observed)
+                `((complete . ,(format "Prerequisite observed: %s"
+                                       (cadr pending-requirement)))
+                  (continue . "Continue: this prerequisite outcome is not yet observed")))
+               (pending-requirement nil)
+               (t `((verify . ,(format "Verify/%s" (cadr check)))
+                    (fail . ,(format "Fail/Observed contradiction: %s" (cadr check)))
+                    (continue . "Continue: assertion evidence is still missing")))))
              (suggested (seq-remove (lambda (a) (eq (car a) 'verify))
                                     (plist-get stage :actions)))
              (next-suggestion-index
-              (cl-loop for a in suggested for i from 0
+              (cl-loop for i from 0 below (length suggested)
                        unless (memq i completed-suggestions) return i))
              (next-suggestion (and next-suggestion-index
                                    (nth next-suggestion-index suggested)))
@@ -2735,7 +2865,7 @@ from chat without exposing execution tools."
               (seq-remove
                (lambda (a) (>= (cl-count (list stage-index observation
                                                (seq-take a 2))
-                                        seen :test #'equal) 2)) catalog))
+                                         seen :test #'equal) 2)) catalog))
              (choices
               (append
                (cl-loop for a in catalog for i from 0
@@ -2749,38 +2879,38 @@ from chat without exposing execution tools."
         (unless (equal observation last-observation)
           (push (format "Milestone %d observed visible state: %S"
                         (1+ stage-index) observation) history))
-        (setq last-observation observation last-state state)
+        (setq last-observation observation last-state state last-action nil)
         (let* ((context
-                (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations with ACTUAL execution counts (alternatives, not a fixed script):\n%s\nPast EXECUTED actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nCURRENT assertion: %s\nNEXT SUGGESTED operation (guidance, not a restriction): %S\nCURRENT frame:\n%s"
+                (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations with ACTUAL execution counts (alternatives, not a fixed script):\n%s\nPast EXECUTED actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nPrerequisite backbone (ordered, evidence required): %S\nCompleted prerequisites: %d/%d\nCURRENT pending prerequisite: %S\nCURRENT assertion%s: %s\nNEXT SUGGESTED operation (guidance, not a restriction): %S\nCURRENT frame:\n%s"
                         llm-test--decision-observation-guide setup test
                         (plist-get plan :instructions)
                         (llm-test--free-operation-ledger
                          (plist-get stage :actions) executed)
                         (mapconcat #'identity (reverse history) "\n")
                         (1+ stage-index) (length stages) (plist-get stage :goal)
+                        requirements requirement-index (length requirements) pending-requirement
+                        (if pending-requirement " (LOCKED until prerequisites complete)" "")
                         (cadr check) next-suggestion state))
                (answers
                 (llm-decide
                  provider
-                 (list
-                  (make-llm-question-choice
-                   :name 'verdict
-                   :choices
-                   `((verify . ,(format "Verify/%s" (cadr check)))
-                     (fail . ,(format "Fail/Observed contradiction: %s"
-                                      (cadr check)))
-                     (continue . "Continue acting: required operations or evidence are still missing"))
-                   :instructions
-                   "Judge ONLY the CURRENT assertion and CURRENT goal using the ACTUAL execution ledger and current or recorded observations. A visibly true goal is not complete when its explicitly requested runtime operations are missing. Already-provided startup facts are preconditions, not extra work to repeat or rediscover. Later goals do not need to be completed before this intermediate assertion; do not perform later-goal operations while checking it. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction AFTER the intended required actions have actually completed. Selecting the wrong navigation target is an unfinished operation, not a completed selection of the requested target: Continue and recover. A missing positive outcome while permitted work or recovery remains is Continue. Preserve deliberately false assertions after their correct operations; do not edit text to force them true. Suggested operations may be replaced by equivalent user actions, but every explicitly requested operation must happen. Never change a false assertion to make it pass.")
-                  (make-llm-question-choice
-                   :name 'action :choices choices
-                   :instructions
-                   "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Prefer the NEXT SUGGESTED operation when appropriate, but you are free to choose any alternative when the observed UI requires exploration or recovery, or the purpose is already satisfied. Suggestions are not restrictions: normally complete prerequisites before dependent actions. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. Before a row-, heading-, or selection-dependent command, compare point-line-text with the requested target. Navigate when the cursor is on another item; do not activate the wrong row. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing."))
+                 (append
+                  (when verdict-choices
+                    (list (make-llm-question-choice
+                           :name 'verdict
+                           :choices verdict-choices
+                           :instructions
+                           "Judge ONLY the CURRENT assertion and CURRENT goal using the ACTUAL execution ledger and current or recorded observations. A visibly true goal is not complete when its explicitly requested runtime operations are missing. Already-provided startup facts are preconditions, not extra work to repeat or rediscover. Later goals do not need to be completed before this intermediate assertion; do not perform later-goal operations while checking it. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction AFTER the intended required actions have actually completed. Selecting the wrong navigation target is an unfinished operation, not a completed selection of the requested target: Continue and recover. A missing positive outcome while permitted work or recovery remains is Continue. Preserve deliberately false assertions after their correct operations; do not edit text to force them true. Suggested operations may be replaced by equivalent user actions, but every explicitly requested operation must happen. Never change a false assertion to make it pass. When a pending observed prerequisite is shown, judge ONLY that positive prerequisite outcome; complete acknowledges it, not the original assertion.")))
+                  (list (make-llm-question-choice
+                         :name 'action :choices choices
+                         :instructions
+                         "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Prefer the NEXT SUGGESTED operation when appropriate, but you are free to choose any alternative when the observed UI requires exploration or recovery, or the purpose is already satisfied. Suggestions are not restrictions: normally complete prerequisites before dependent actions. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. Before a row-, heading-, or selection-dependent command, compare point-line-text with the requested target. Navigate when the cursor is on another item; do not activate the wrong row. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing. When a prerequisite is pending, work toward THAT requirement first; the original assertion is locked. Complete it through real actions, not by skipping route guidance.")))
                  context))
                (verdict (alist-get 'verdict answers))
                (answer
                 (if (and (llm-decision-choice-p verdict)
-                         (memq (llm-decision-choice-choice verdict) '(verify fail))
+                         (assq (llm-decision-choice-choice verdict) verdict-choices)
+                         (memq (llm-decision-choice-choice verdict) '(complete verify fail))
                          (>= (llm-decision-choice-confidence verdict)
                              llm-test-decision-min-confidence))
                     verdict (alist-get 'action answers)))
@@ -2791,10 +2921,15 @@ from chat without exposing execution tools."
           (llm-test--log "[Free decision context %d]\n%s" step context)
           (llm-test--log "[Free decision choices] %S" choices)
           (llm-test--log "[Free decision %d] %s (%s)" step choice confidence)
-          (when (or (not (or (assq choice choices) (memq choice '(verify fail)))) (not confidence)
-                    (< confidence llm-test-decision-min-confidence))
+          (when (or (not (or (assq choice choices) (and (assq choice verdict-choices)
+                                                        (memq choice '(complete verify fail))))) (not confidence)
+                                                        (< confidence llm-test-decision-min-confidence))
             (setq choice 'extend))
           (pcase choice
+            ('complete
+             (push (format "Prerequisite %d observed: %S"
+                           (1+ requirement-index) pending-requirement) history)
+             (cl-incf requirement-index))
             ('skip
              (push next-suggestion-index completed-suggestions)
              (push (format "Skipped route suggestion: %S" next-suggestion) history))
@@ -2822,7 +2957,7 @@ from chat without exposing execution tools."
              (cl-incf check-index)
              (when (= check-index (length checks))
                (cl-incf stage-index)
-               (setq check-index 0 completed-suggestions nil)
+               (setq check-index 0 completed-suggestions nil requirement-index 0)
                (when (= stage-index (length stages))
                  (setq result (make-llm-test-result
                                :passed-p t
@@ -2843,6 +2978,7 @@ from chat without exposing execution tools."
                                                   a action))
                                            return i)))
                        (push index completed-suggestions))
+                     (setq last-action (llm-test--free-action-with-binding action frame))
                      (push (seq-take action 2) executed)
                      (push (format "Action %S => %s" action outcome) history)
                      (llm-test--log "[Free decision action] %S => %s" action outcome)

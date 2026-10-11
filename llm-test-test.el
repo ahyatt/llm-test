@@ -193,6 +193,82 @@ function concatenates them into a single string."
       (should (equal executed '("wanted")))
       (should (= calls 2)))))
 
+(ert-deftest llm-test-prerequisite-evidence-uses-current-ui-and-events ()
+  "Prompt text and past actions cannot stand in for completed prerequisites."
+  (let ((frame '((selected-window (number . 0) (buffer . "alpha"))
+                 (windows . [((number . 0) (mode . "text-mode")
+                              (minor-modes . ["fido-mode"]))])
+                 (minibuffer (active . t)))))
+    (should-not (llm-test--prerequisite-evidence-p
+                 '(selected-buffer "alpha") frame nil))
+    (setf (alist-get 'active (alist-get 'minibuffer frame)) nil)
+    (should (llm-test--prerequisite-evidence-p
+             '(selected-buffer "alpha") frame nil))
+    (should-not (llm-test--prerequisite-evidence-p
+                 '(selected-buffer "beta") frame nil))
+    (should (llm-test--prerequisite-evidence-p
+             '(mode-enabled "fido-mode") frame nil))
+    (should (llm-test--prerequisite-evidence-p
+             '(command "text-mode") frame
+             '(key "M-t" "Mode" nil "buffer" text-mode)))
+    (should-not (llm-test--prerequisite-evidence-p
+                 '(command "text-mode") frame nil))))
+
+(ert-deftest llm-test-stage-parser-retains-prerequisites-from-json ()
+  "Native JSON symbol keys must retain typed requirements and empty lists."
+  (dolist (requirements '("[]"
+                          "[{\"kind\":\"selected-buffer\",\"value\":\"work\"}]"))
+    (let* ((plan (llm-test--parse-action-plan
+                  (concat "{\"instructions\":\"Test\",\"stages\":["
+                          "{\"goal\":\"Work\",\"actions\":[],"
+                          "\"checks\":[\"Work selected\"],\"requirements\":"
+                          requirements "}]}")))
+           (stage (car (plist-get plan :stages))))
+      (should (plist-member stage :requirements))
+      (when (string-prefix-p "[{" requirements)
+        (should (equal (plist-get stage :requirements)
+                       '((selected-buffer "work"))))))))
+
+(ert-deftest llm-test-free-prerequisites-lock-assertions-and-survive-skip ()
+  "A premature model verdict cannot bypass evidence, even after a route skip."
+  (let ((calls 0) (selected nil))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
+               (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_)
+                 (if selected
+                     "{\"selected-window\":{\"buffer\":\"work\"}}" "{}")))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ _) (setq selected t) "done"))
+              ((symbol-function 'llm-decide)
+               (lambda (_ questions context)
+                 (cl-incf calls)
+                 (if (< calls 3)
+                     (progn
+                       (should (= (length questions) 1))
+                       (should (string-match-p "assertion (LOCKED" context)))
+                   (should (= (length questions) 2)))
+                 ;; Deliberately return an unoffered verdict.  It must be ignored.
+                 (list (cons 'verdict
+                             (make-llm-decision-choice
+                              :choice 'verify :confidence 0.99))
+                       (cons 'action
+                             (make-llm-decision-choice
+                              :choice (if (= calls 1) 'skip 'a0)
+                              :confidence 0.95))))))
+      (should (llm-test-result-passed-p
+               (llm-test--run-free-decision-test
+                nil nil "" ""
+                '(:instructions "Select work"
+                  :stages ((:goal "Selected"
+                            :requirements ((selected-buffer "work"))
+                            :actions ((command switch-to-buffer "Select" nil "buffer")
+                                      (verify "Work selected" "Check" nil))))))))
+      (should selected)
+      (should (= calls 3)))))
+
 (ert-deftest llm-test-free-skip-advances-guidance-without-executing ()
   "Skipping navigation leaves the assertion pending and inputs available."
   (let ((executed nil) (calls 0))
