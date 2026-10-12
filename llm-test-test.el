@@ -305,10 +305,25 @@ function concatenates them into a single string."
                  '(observed "A native menu selection was performed"
                             ("test-1")) setup test))
     (should-not (llm-test--prerequisite-source-error
-                 '(selected-buffer "*Buffer List*" ("test-1")) setup test))
+                 '(selected-buffer "*Buffer List*" ("test-1")) setup test
+                 "The menu is displayed in *Buffer List*."))
     (should (llm-test--prerequisite-source-error
              '(command "buffer-menu-open" ("feedback-1"))
              setup test))))
+
+(ert-deftest llm-test-buffer-pattern-prerequisites-ground-runtime-identities ()
+  "Pattern contracts use named source literals and actual selected frame names."
+  (let ((text "Select the buffer starting with exploration- and ending with -target.")
+        (frame '((selected-window (buffer . "exploration-abcd-target"))
+                 (minibuffer (active)))))
+    (dolist (requirement '((selected-buffer-prefix "exploration-" ("test-1"))
+                           (selected-buffer-suffix "-target" ("test-1"))))
+      (should-not (llm-test--prerequisite-source-error requirement "" text))
+      (should (llm-test--prerequisite-evidence-p requirement frame nil)))
+    (should (llm-test--prerequisite-source-error
+             '(selected-buffer "request-input" ("test-1")) "" text))
+    (should-not (llm-test--prerequisite-evidence-p
+                 '(selected-buffer-suffix "-other") frame nil))))
 
 (ert-deftest llm-test-free-catalog-exposes-required-mode-capability ()
   "A native mode requirement remains actionable without a scripted mode step."

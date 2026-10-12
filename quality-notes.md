@@ -1172,3 +1172,25 @@ route suggestions; the ordered audit remains unchanged.
 Prediction: resolve the two completed-panel stops and optional-route audit
 failure while preserving the five successes. Repeat the mixed pilot, then freeze
 all thirteen workflows twice; report review frequency and latency explicitly.
+
+
+B8 pilot (backbone-reviewed-pilot): **7/8 correct**, median **16.2 seconds**,
+one progress review, zero false passes. All four original and both token runs
+passed. One menu run passed; the other reached its selection but had an impossible
+exact selected-buffer requirement named request-input. The review correctly
+could not override a hard native identity contract. The one review did not rescue
+that failure; do not attribute the overall improvement solely to review.
+
+## B9: typed dynamic buffer patterns and known exact identities
+
+Hypothesis: unknown names need a declarative runtime predicate, not a static
+placeholder or a semantic judgment of an opaque identity. Add fixed
+selected-buffer-prefix/suffix evidence types, evaluated against the exported
+selected buffer name after prompt completion. Pattern literals must be stated in
+the cited source. Exact identities must be known from the original specification
+or native help (which legitimately names UI buffers such as *Buffer List*).
+Reject invented placeholder names before execution. This is generic buffer
+identity grounding, not a fixture-specific exception or generated predicate.
+Prediction: retain B8's seven successes and fix the static-placeholder menu
+failure; measure review use separately. Repeat the mixed pilot, then freeze the
+full original/exploration comparison with no further prompt changes.

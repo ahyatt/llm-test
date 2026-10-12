@@ -1657,9 +1657,14 @@ any particular key. 'Use the Buffer Menu interface' requires selection through
 that interface, not buffer-menu-open, refreshing with g, searching or RET.
 Selected-buffer and mode-enabled may identify inferred native UI states needed
 for the cited work; use their actual native names, not display labels. For
-runtime-unknown names use observed evidence, not an invented exact identity. Do not invent exact input
-contracts for unspecified prose. Kinds: selected-buffer (exact name, observed selected with
-no active minibuffer), mode-enabled (exact mode name in the frame), command
+runtime-unknown names described by a prefix and suffix, use separate
+selected-buffer-prefix and selected-buffer-suffix requirements. Never put a
+placeholder, variable name or glob pattern in selected-buffer. Exact identity
+contracts need a name known from the original specification or native help.
+For other unknown native UI identities use observed evidence. Do not invent exact input
+contracts for unspecified prose. Kinds: selected-buffer (an exact name known from the specification/native help),
+selected-buffer-prefix and selected-buffer-suffix (literal patterns stated in
+the source), all observed selected with no active minibuffer, mode-enabled (exact mode name in the frame), command
 (interactive name, actual invocation), key (exact explicitly requested binding),
 buffer-input or minibuffer-input (exact required literal), observed (a positive
 observable result when those precise evidence types cannot express it).
@@ -1770,8 +1775,9 @@ the plan to 12 goals and 60 suggested operations and checks in total."
                            collect (cons (format "%s-%d" prefix i)
                                          (string-trim line)))))
 
-(defun llm-test--prerequisite-source-error (requirement setup test)
-  "Return a source-attribution defect for REQUIREMENT in SETUP and TEST."
+(defun llm-test--prerequisite-source-error (requirement setup test &optional native-help)
+  "Return a source-attribution defect for REQUIREMENT in SETUP and TEST.
+NATIVE-HELP can establish exact names of native UI buffers."
   (let* ((kind (car requirement)) (value (cadr requirement))
          (ids (nth 2 requirement))
          (lines (llm-test--spec-source-lines setup test))
@@ -1791,6 +1797,15 @@ the plan to 12 goals and 60 suggested operations and checks in total."
           (seq-some (lambda (id) (not (assoc id lines))) ids))
       (format "Prerequisite %S needs valid source line IDs from the original specification"
               requirement))
+     ((and (eq kind 'selected-buffer)
+           (not (string-match-p (regexp-quote value) (concat setup "\n" test)))
+           (not (and native-help
+                     (string-match-p (regexp-quote value) native-help))))
+      (format "Exact buffer prerequisite %S has no known identity in the original specification or native help. Use selected-buffer-prefix/suffix for a named pattern or observed evidence; never a runtime placeholder."
+              requirement))
+     ((and (memq kind '(selected-buffer-prefix selected-buffer-suffix))
+           (not (string-match-p (regexp-quote value) source)))
+      (format "Buffer pattern prerequisite %S must cite its literal prefix/suffix" requirement))
      ((and (memq kind '(command key))
            (not (seq-some
                  (lambda (name)
@@ -1829,7 +1844,8 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                             (:type "object"
                                    :properties
                                    (:kind (:type "string"
-                                                 :enum ["selected-buffer" "mode-enabled" "command"
+                                                 :enum ["selected-buffer" "selected-buffer-prefix"
+                                                        "selected-buffer-suffix" "mode-enabled" "command"
                                                         "key" "buffer-input" "minibuffer-input"
                                                         "observed"])
                                           :value (:type "string")
@@ -2010,7 +2026,8 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
         (dolist (stage (plist-get plan :stages))
           (dolist (requirement (plist-get stage :requirements))
             (when-let* ((problem (llm-test--prerequisite-source-error
-                                 requirement setup (or original-test test))))
+                                 requirement setup (or original-test test)
+                                 (plist-get reference :docs))))
               (error "%s" problem))
             (pcase (car requirement)
               ((or 'command 'mode-enabled)
@@ -2427,7 +2444,8 @@ Return a test result on a confident verdict, or nil to use chat."
                            (value (alist-get "value" item nil nil #'string=))
                            (source (alist-get "source" item nil nil #'string=)))
                        (unless (and (member kind
-                                            '("selected-buffer" "mode-enabled"
+                                            '("selected-buffer" "selected-buffer-prefix"
+                                              "selected-buffer-suffix" "mode-enabled"
                                               "command" "key" "buffer-input"
                                               "minibuffer-input" "observed"))
                                     (stringp value) (< 0 (length value) 20001))
@@ -2995,9 +3013,14 @@ Command scheduling is invocation evidence, not outcome evidence."
                                      (alist-get 'number selected)))
                   (append (alist-get 'windows frame) nil))))
     (pcase kind
-      ('selected-buffer
+      ((or 'selected-buffer 'selected-buffer-prefix 'selected-buffer-suffix)
        (and (not (alist-get 'active (alist-get 'minibuffer frame)))
-            (equal value (alist-get 'buffer selected))))
+            (let ((name (alist-get 'buffer selected)))
+              (and (stringp name)
+                   (pcase kind
+                     ('selected-buffer (equal value name))
+                     ('selected-buffer-prefix (string-prefix-p value name))
+                     ('selected-buffer-suffix (string-suffix-p value name)))))))
       ('mode-enabled
        (and window
             (or (equal value (alist-get 'mode window))
@@ -3092,7 +3115,8 @@ from chat without exposing execution tools."
                   (push (format "Prerequisite %d complete from UI/event evidence: %S"
                                 (1+ requirement-index) requirement) history)
                   (llm-test--log "[Prerequisite complete] %S" requirement)
-                  (unless (memq (car requirement) '(selected-buffer mode-enabled))
+                  (unless (memq (car requirement) '(selected-buffer selected-buffer-prefix
+                                                         selected-buffer-suffix mode-enabled))
                     (setq last-action nil))
                   (when (eq (car requirement) 'command)
                     (let ((event (seq-find
