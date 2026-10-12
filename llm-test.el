@@ -1634,7 +1634,18 @@ not keystrokes. The controller does not offer assertion Verify or Fail until
 all requirements have completion evidence. Routes remain suggestions.
 
 For each explicitly required operation leading to the checks, add a requirement
-with kind and value. Kinds: selected-buffer (exact name, observed selected with
+with kind, value and source. Source is a short quote copied from the ORIGINAL
+setup or test that requires this work, never from native help or your own route.
+Command/key contracts are ONLY for identifiers explicitly named in that source
+quote. If the test describes a native operation without naming its function,
+use observed evidence that the requested operation was performed; put your
+chosen function and keys in the route suggestions. For example 'mark it DONE
+with the ordinary Org TODO command' requires the native TODO operation, not
+any particular key. 'Use the Buffer Menu interface' requires selection through
+that interface, not buffer-menu-open, refreshing with g, searching or RET.
+Known selected-buffer and mode-enabled values must also be named in the source;
+otherwise describe their positive observed evidence. Do not invent exact input
+contracts for unspecified prose. Kinds: selected-buffer (exact name, observed selected with
 no active minibuffer), mode-enabled (exact mode name in the frame), command
 (interactive name, actual invocation), key (exact explicitly requested binding),
 buffer-input or minibuffer-input (exact required literal), observed (a positive
@@ -1642,7 +1653,8 @@ observable result when those precise evidence types cannot express it).
 Mode values are native symbols such as visual-line-mode, never display labels
 such as Visual Line. Keys must be one actual native binding, spelled exactly
 like the native reference, not spaced modifier fragments.
-Use command for required native editing operations, and selected-buffer for each
+Use observed for required native editing operations whose function is unnamed,
+and selected-buffer for each
 buffer the setup requires visiting/creating. Include mode-enabled for required
 mode configuration. Do not represent entire compound setup as one observed fact.
 For example creating three named buffers then enabling a mode requires three
@@ -1737,10 +1749,42 @@ already visible text. Keep assertions faithful even when they must fail. Limit
 the plan to 12 goals and 60 suggested operations and checks in total."
   "Planning guidance for goals whose routes remain open to exploration.")
 
+(defun llm-test--prerequisite-source-error (requirement setup test)
+  "Return a source-attribution defect for REQUIREMENT in SETUP and TEST."
+  (let* ((kind (car requirement)) (value (cadr requirement))
+         (source (nth 2 requirement))
+         (normalize (lambda (text)
+                      (replace-regexp-in-string "[[:space:]]+" " "
+                                                (string-trim text))))
+         (original (funcall normalize (concat setup "\n" test)))
+         (names (pcase value
+                  ("RET" '("RET" "Return" "Enter" "C-m"))
+                  ("TAB" '("TAB" "Tab" "C-i"))
+                  ("SPC" '("SPC" "Space"))
+                  ("ESC" '("ESC" "Escape"))
+                  ("DEL" '("DEL" "Backspace"))
+                  (_ (list value))))
+         (case-fold-search nil))
+    (cond
+     ((or (not (stringp source)) (string-empty-p (string-trim source)))
+      (format "Prerequisite %S needs a quote from the original specification" requirement))
+     ((not (string-match-p (regexp-quote (funcall normalize source)) original))
+      (format "Prerequisite source is not in the original specification: %s" source))
+     ((and (memq kind '(command key selected-buffer mode-enabled))
+           (not (seq-some
+                 (lambda (name)
+                   (string-match-p
+                    (concat "\\(?:\\`\\|[^[:alnum:]-]\\)"
+                            (regexp-quote name)
+                            "\\(?:\\'\\|[^[:alnum:]-]\\)") source)) names)))
+      (format "Prerequisite %S is a chosen route, not an identifier named in its source. Use observed evidence of the requested work and keep routes optional."
+              requirement)))))
+
 (defun llm-test--plan-decision-actions
-    (provider setup test &optional emacs-info)
+    (provider setup test &optional emacs-info original-test)
   "Ask PROVIDER once for actions covering SETUP and TEST.
-EMACS-INFO supplies native command help and validation inventories."
+EMACS-INFO supplies native command help and validation inventories.
+ORIGINAL-TEST excludes repair feedback when validating source quotations."
   (unless (memq 'json-response (llm-capabilities provider))
     (error "Planner provider does not advertise JSON schema support"))
   (let* ((llm-warn-on-nonfree nil)
@@ -1766,8 +1810,9 @@ EMACS-INFO supplies native command help and validation inventories."
                                                  :enum ["selected-buffer" "mode-enabled" "command"
                                                         "key" "buffer-input" "minibuffer-input"
                                                         "observed"])
-                                          :value (:type "string"))
-                                   :required ["kind" "value"]
+                                          :value (:type "string")
+                                          :source (:type "string"))
+                                   :required ["kind" "value" "source"]
                                    :additionalProperties :false)))
               (setf (plist-get (plist-get (plist-get stage :properties) :checks)
                                :minItems) 0)
@@ -1927,16 +1972,21 @@ EMACS-INFO supplies native command help and validation inventories."
                              (plist-get reference :commands))
                (error "Planned command is absent from native bindings: %s"
                       (cadr action)))))))
-      (when reference
+      (when llm-test-free-decision-actions
         (dolist (stage (plist-get plan :stages))
           (dolist (requirement (plist-get stage :requirements))
+            (when-let* ((problem (llm-test--prerequisite-source-error
+                                 requirement setup (or original-test test))))
+              (error "%s" problem))
             (pcase (car requirement)
               ((or 'command 'mode-enabled)
-               (unless (member (cadr requirement) (plist-get reference :commands))
+               (unless (or (not reference)
+                           (member (cadr requirement) (plist-get reference :commands)))
                  (error "Prerequisite %s is absent from native command names: %s"
                         (car requirement) (cadr requirement))))
               ('key
-               (unless (member (cadr requirement) (plist-get reference :keys))
+               (unless (or (not reference)
+                           (member (cadr requirement) (plist-get reference :keys)))
                  (error "Prerequisite key is absent from native bindings: %s"
                         (cadr requirement))))))))
       (let ((actions (if (plist-get plan :stages)
@@ -2331,7 +2381,8 @@ Return a test result on a confident verdict, or nil to use chat."
                   (mapcar
                    (lambda (item)
                      (let ((kind (alist-get "kind" item nil nil #'string=))
-                           (value (alist-get "value" item nil nil #'string=)))
+                           (value (alist-get "value" item nil nil #'string=))
+                           (source (alist-get "source" item nil nil #'string=)))
                        (unless (and (member kind
                                             '("selected-buffer" "mode-enabled"
                                               "command" "key" "buffer-input"
@@ -2342,9 +2393,14 @@ Return a test result on a confident verdict, or nil to use chat."
                                   (not (llm-test--user-command-p value)))
                          (error "Prerequisite %s requires a native symbol name, not a display label: %s"
                                 kind value))
-                       (list (intern kind)
-                             (if (equal kind "key")
-                                 (llm-test--canonical-key value) value))))
+                       (append
+                        (list (intern kind)
+                              (if (equal kind "key")
+                                  (llm-test--canonical-key value) value))
+                        (when source
+                          (unless (and (stringp source) (< 0 (length source) 2001))
+                            (error "Invalid prerequisite source quote"))
+                          (list source)))))
                    (cdr requirements)))
             (push (list :goal goal :actions actions
                         :requirements requirements) parsed))
@@ -2930,7 +2986,12 @@ from chat without exposing execution tools."
                                   (lambda (event)
                                     (equal (cadr requirement)
                                            (alist-get 'command event))) events)))
-                      (setq events (delq event events))
+                      (when event
+                        (setq events
+                              (seq-filter
+                               (lambda (later)
+                                 (> (alist-get 'sequence later)
+                                    (alist-get 'sequence event))) events)))
                       (setf (alist-get 'command-events frame) events))))
                 (cl-incf requirement-index)
                 (setq input-seen nil)))
@@ -3237,7 +3298,7 @@ so that Emacs remains responsive."
                                                  :stages
                                                  (plist-get decision-plan :stages)))
                                  (llm-test-spec-description test-spec))
-                               emacs-info))
+                               emacs-info (llm-test-spec-description test-spec)))
                         (setq problem
                               (llm-test--audit-action-plan
                                decision-provider group-setup

@@ -288,6 +288,50 @@ function concatenates them into a single string."
                      '(command "llm-test-native-read") frame nil))))
       (llm-test--stop-emacs info))))
 
+(ert-deftest llm-test-prerequisite-attribution-keeps-routes-optional ()
+  "Reject inferred exact routes and quotes from generated plan feedback."
+  (let ((setup "Enable fido-mode.")
+        (test "Use C-x b and RET. Select the generated buffer using its menu."))
+    (should-not (llm-test--prerequisite-source-error
+                 '(mode-enabled "fido-mode" "Enable fido-mode.") setup test))
+    (should-not (llm-test--prerequisite-source-error
+                 '(key "C-x b" "Use C-x b and RET.") setup test))
+    (should (llm-test--prerequisite-source-error
+             '(key "g" "Select the generated buffer using its menu.") setup test))
+    (should (llm-test--prerequisite-source-error
+             '(command "buffer-menu-open"
+                       "Select the generated buffer using its menu.") setup test))
+    (should-not (llm-test--prerequisite-source-error
+                 '(observed "A native menu selection was performed"
+                            "Select the generated buffer using its menu.") setup test))
+    (should (llm-test--prerequisite-source-error
+             '(command "buffer-menu-open" "Call buffer-menu-open from the repaired plan")
+             setup test))))
+
+(ert-deftest llm-test-free-planner-schema-requires-source-quotes ()
+  "The provider schema must permit and require the locally validated source."
+  (let ((llm-test-free-decision-actions t))
+    (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+              ((symbol-function 'llm-test--planning-reference) (lambda (&rest _) nil))
+              ((symbol-function 'llm-chat-async)
+               (lambda (_ prompt success _)
+                 (let* ((schema (llm-chat-prompt-response-format prompt))
+                        (stage (plist-get (plist-get (plist-get schema :properties)
+                                                    :stages) :items))
+                        (item (plist-get (plist-get (plist-get stage :properties)
+                                                   :requirements) :items)))
+                   (should (plist-get (plist-get item :properties) :source))
+                   (should (member "source" (append (plist-get item :required) nil))))
+                 (funcall success
+                          (concat "{\"instructions\":\"Test\",\"stages\":["
+                                  "{\"goal\":\"Configured\",\"requirements\":["
+                                  "{\"kind\":\"mode-enabled\",\"value\":\"text-mode\","
+                                  "\"source\":\"Enable text-mode.\"}],\"actions\":["
+                                  "{\"kind\":\"command\",\"value\":\"text-mode\","
+                                  "\"description\":\"Mode\",\"optional\":false,"
+                                  "\"context\":\"buffer\"}],\"checks\":[\"Text visible\"]}]}")))))
+      (should (llm-test--plan-decision-actions nil "Enable text-mode." "Check text")))))
+
 (ert-deftest llm-test-free-prerequisites-lock-assertions-and-survive-skip ()
   "A premature model verdict cannot bypass evidence, even after a route skip."
   (let ((calls 0) (selected nil))

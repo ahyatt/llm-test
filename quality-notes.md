@@ -1073,3 +1073,33 @@ Free navigation and tool-free catalog expansion remain available.
 
 Prediction: retain the visual/Org successes and recover both exploration
 workflows. Repeat the eight-run B3 pilot before a full frozen confirmation.
+
+
+B4 pilot (`backbone-native-events-pilot`): **7/8 correct**, median **17.4 seconds**,
+zero false passes. Both token runs passed; M-x/native invocation evidence works.
+One Buffer Menu run passed and the other exhausted its catalog budget because
+its immutable requirements included the planner's chosen `buffer-menu-open`
+route and refresh key `g`, neither requested by the test. This is the original
+brittleness reintroduced as a prerequisite, despite the planning instructions.
+
+## B5: requirements must cite original work, not generated routes
+
+Hypothesis: every prerequisite needs a quote from the original setup/test.
+Known command/key/buffer/mode identity contracts require that identifier to be
+named in the quote. Otherwise use positive observed evidence of the requested
+work; inferred native functions, navigation and replies remain route choices.
+This excludes fabricated mandatory route keys while retaining explicitly named
+keys, commands, buffers and modes. Source validation is scoped to the original
+test, excluding native help and feedback from rejected drafts. Whitespace
+normalization permits multiline source formatting without accepting new words.
+Native event consumption also preserves sequence order within a frame batch.
+Prediction: retain B4's seven successes and recover the route-bound menu failure.
+Run a repeated mixed pilot, then freeze all thirteen workflows twice.
+
+
+B5 startup correction: `backbone-source-pilot` failed before execution in all
+eight cases because the local validator required source quotes but the provider
+schema still omitted that property and forbade additional fields. The provider
+correctly omitted it. Preserve these invalid measurements, add a regression
+inspecting the actual free-planner response schema, and amend B5 before repeating
+as `backbone-source-pilot-fixed`. Do not attribute these failures to model quality.
