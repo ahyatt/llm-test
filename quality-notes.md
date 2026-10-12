@@ -1244,3 +1244,166 @@ proposal validation, writable/search-channel gating and immutable original
 assertions remain in place. Prediction: recover the six frozen failures, with
 fewer unnecessary catalog requests. Freeze a fresh full comparison after the
 mixed regression pilot; keep all results even if the hypothesis fails.
+
+### B11 pilot diagnosis
+
+The retained ranking pilot exposes errors in mandatory planner contracts, not
+just missing choices. In the first Ido run, Emacs selected the requested buffer
+but an `alpha` input requirement was assigned to buffer typing rather than the
+minibuffer. In the first token run, the planner made "the token read from the
+panel" an exact buffer-input contract. The actual token was entered correctly
+and the UI showed Access granted; the controller correctly refused to credit
+a different literal. A tool-free review also could not acknowledge this typed
+contract, by design. Lower action thresholds allowed longer unproductive
+sequences in query-replace rather than restoring progress.
+
+These are architectural costs of treating generated intermediate requirements
+as mandatory truth. Source attribution prevents unrelated invented work, but
+line IDs do not prove the correct operation, input channel or literal. Native
+invocation evidence proves issuance, not successful effects. Bounded semantic
+review helps observation ambiguity but cannot safely repair arbitrary mandatory
+contracts while leaving their meaning immutable. Keep the ordered solution as
+the reliable option and the earlier free branch as the stronger exploration
+baseline unless the final comparison shows otherwise.
+
+B11 mixed pilot (`backbone-ranking-pilot`, unchanged `d2d8562`): **4/10
+correct**, median **30.3 seconds**, five catalog extensions, three progress
+reviews, zero tool-chat fallbacks and zero false passes. The same five workflows
+ran twice. This is a regression, not a successful quality fix. The frozen full
+comparison is retained separately so that targeted pilots are not mistaken for
+comparable final reliability.
+
+## Retained backbone experiment measurements
+
+Counts include correct expected-negative judgments. Medians include failed
+attempts and planning/repair time; a fast early failure is not successful speed.
+Pilots have different case selections, so only frozen full runs support the
+main approach comparison. Every emitted record is exported in
+`quality/backbone-measurements.json`; unmeasured interrupted attempts are not
+assigned a synthetic result. Raw `llm-log` and agent conversations remain in
+ignored `quality/runs/<label>/`.
+
+| Run | Correct / measured | Median seconds | Extensions | Reviews |
+| --- | ---: | ---: | ---: | ---: |
+| backbone-buffer-pattern-pilot | 6/8 | 21.9 | 6 | 0 |
+| backbone-capabilities-pilot | 5/8 | 12.4 | 6 | 0 |
+| backbone-composed-pilot | 6/6 | 17.7 | 0 | 0 |
+| backbone-confirmation | 1/3 | 21.4 | 4 | 0 |
+| backbone-final-confirmation | 20/26 | 12.7 | 13 | 7 |
+| backbone-input-channels-pilot | 7/8 | 15.0 | 5 | 1 |
+| backbone-native-events-pilot | 7/8 | 17.4 | 4 | 0 |
+| backbone-native-pilot | 5/8 | 16.8 | 4 | 0 |
+| backbone-pilot | 0/2 | 14.9 | 0 | 0 |
+| backbone-pilot-fixed | 5/6 | 16.6 | 1 | 0 |
+| backbone-ranking-pilot | 4/10 | 30.3 | 5 | 3 |
+| backbone-reviewed-pilot | 7/8 | 16.2 | 5 | 1 |
+| backbone-source-ids-pilot | 2/8 | 11.8 | 3 | 0 |
+| backbone-source-pilot | 0/8 | 7.8 | 0 | 0 |
+| backbone-source-pilot-fixed | 2/8 | 11.5 | 2 | 0 |
+
+`backbone-pilot` and `backbone-source-pilot` are invalid startup measurements
+(parser/schema bugs), not model reliability. `backbone-confirmation` was stopped
+after three measurements; a fourth attempt was interrupted and not counted.
+Counters before B8 have no progress-review path. Git revisions and actual
+source hashes are retained independently, including amended startup corrections.
+
+### Lessons from interacting with Emacs
+
+- Input is a UI channel, not just text: minibuffers, single-key readers, writable
+  buffers, isearch and read-only command tables require different operations.
+- A native invocation event helps recognize M-x and remapped keys but proves
+  only that a command was issued. Success still requires visible outcome checks.
+- Unknown runtime identities need observed values or grounded patterns. Literal
+  placeholders are not executable descriptions of values.
+- Source line enums make attribution inspectable; they do not establish that a
+  generated requirement faithfully implements the cited instruction.
+- Optional routes should remain replaceable. Mandatory generated routes, literal
+  channel errors and over-specified intermediate states can block real success.
+- Semantic chat review can resolve ambiguous positive progress, but silently
+  relaxing arbitrary contracts would hide specification errors. Preserve both
+  original assertions and failed traces.
+- Low confidence among competing actions differs from a low-confidence judgment;
+  lowering the action threshold alone increased loops in these measurements.
+- Zero chat execution fallback is enforced by this architecture, not proof of
+  reliability or absence of chat cost: planning, expansion and review still use
+  chat calls and must be included in latency and quality metrics.
+
+Timing limits: these are sequential batches with two repetitions per workflow,
+not simultaneous randomized A/B trials. Provider service latency and planner
+variation can change between batches. The B11 checkbox successes illustrate
+this: 16.2 and 42.5 seconds in the pilot versus 66.2 seconds in the first full
+run, with a second initial planning request and 40.7 seconds of planner time in
+that run. Retained per-provider call counts and durations distinguish execution
+loops and repair from aggregate wall time. Treat timing differences as observed
+batch performance, not a controlled estimate of an architectural speedup.
+
+B11 full-run diagnosis (first pass): case 2 stopped during initial planning with
+`llm-request-timeout`; case 4 stopped with `LLM request timed out`. These are
+provider/request failures, not established planning-contract errors. Both Fido
+failures have concrete contract defects: `alpha` and `gam` were required as
+buffer-input even though the operations and UI correctly used the minibuffer.
+The first reached alpha-buf; the second showed gam in the active completion
+prompt. Review recognized that evidence but could not override a typed native
+contract, so both stopped. This reproduces a general channel distinction across
+Ido and Fido rather than a fixture-specific issue.
+
+The first B11 dynamic menu run exhausted all 60 decisions (130.9 seconds).
+Buffer List was visible in another window while scratch remained selected;
+late low-confidence choices repeatedly sent RET/newline into scratch instead
+of selecting the menu window. Those edits changed the exported frame, so the
+unchanged-state repeat suppression could not detect the semantic lack of
+progress. The run used two extensions, no review, and 82.8 seconds of decision
+time. An action budget bounds damage and latency, but is not a general progress
+proof; lowering action confidence removed an earlier recovery trigger.
+
+Preservation check: `experiment/decision-quality` at `43ae4da` has the exact
+`llm-test.el` bytes measured in `final-confirmation`. The earlier free batch
+measured `570ace5`; preserved branch `experiment/free-decision-agent` at
+`b6c470d` differs in three docstrings only. Both branch references were checked
+and left unchanged. B11 measurements use implementation `d2d8562` and its
+retained source hash; final reporting changes do not alter that implementation.
+
+## Frozen final comparison and recommendation
+
+B11 (`backbone-ranking-confirmation`, `d2d8562`) finished **9/26 correct**,
+median **31.4 seconds**, nine catalog extensions, seven progress reviews, zero
+chat execution fallbacks and zero false passes. Ten attempts ended in planner
+or decision request timeouts. The non-timeout subset is 9/16 correct; that is
+a descriptive subset, not an unbiased replacement benchmark. The complete
+batch is unsuitable for a clean model-quality or timing comparison. Preserve
+all failures and the per-call timing data rather than rerunning only failures
+or silently treating provider errors as skips.
+
+| Frozen implementation | Original correct | Exploration correct | Median all attempts |
+| --- | ---: | ---: | ---: |
+| Ordered (`final-confirmation`) | 22/22 | Not measured | 16.6 s |
+| Earlier free (`free-final-confirmation`) | 19/22 | 4/4 | 9.4 s |
+| Backbone B10 (`backbone-final-confirmation`) | 18/22 | 2/4 | 12.7 s |
+| Backbone B11 (`backbone-ranking-confirmation`) | 9/22 | 0/4 | 31.4 s |
+
+All frozen batches had zero observed false passes and zero execution fallback
+tool calls. Only the original 22 attempts form a shared ordered/free comparison;
+ordered exploration was not measured. Sample sizes are small. Provider latency
+and ten B11 timeout failures confound its timing and success comparison.
+
+B11 non-timeout regressions include wrong input channels, runtime placeholder
+contracts, loss of menu-window focus, and applying Org operations to the wrong
+heading or checkbox. The second subtree run reversed its requested move before
+demoting; the second checkbox run checked Tickets instead of Passport. These
+are visible execution errors that the assertions correctly rejected.
+
+Recommendation: **do not promote this backbone variant**. Keep ordered mode
+for known workflows and the preserved earlier free experiment for exploration.
+The hypothesis did not solve the quality problem. Native event telemetry,
+channel applicability and source attribution provide inspectable evidence, but
+making planner-generated intermediate contracts mandatory adds another source
+of brittle truth. A future experiment should separate grounded immutable test
+assertions from revisable navigation/input guidance, rather than adding more
+mandatory generated milestones or progressively relaxing their evidence. No
+fixture names, scripted target selection, hidden-oracle feedback or generated
+Elisp predicates were added to the controller. Free mode stays opt-in.
+
+Validation: 94/94 focused unit tests pass, compilation is clean, and doc/regexp
+linters are clean. Package lint retains the known deprecated `cl` shim warning
+needed by the upstream head tool dispatcher. The raw agent/LLM logs, frozen
+sources and portable measurements remain available for inspection.
