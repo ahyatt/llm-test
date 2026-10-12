@@ -319,6 +319,37 @@ function concatenates them into a single string."
       (should (= (length catalog) 1))
       (should (equal (seq-take (car catalog) 2) '(command text-mode))))))
 
+(ert-deftest llm-test-progress-review-cannot-bypass-facts-or-assertions ()
+  "A tool-free review can acknowledge only the current observed requirement."
+  (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+            ((symbol-function 'llm-test--planning-reference) (lambda (&rest _) nil))
+            ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+            ((symbol-function 'llm-chat-async)
+             (lambda (_ prompt success _)
+               (should-not (llm-chat-prompt-tools prompt))
+               (funcall success
+                        "{\"status\":\"complete-prerequisite\",\"evidence\":\"Typing and confirmation are recorded; the prompt closed.\",\"actions\":[]}"))))
+    (should (eq (plist-get
+                 (llm-test--review-decision-progress
+                  nil nil "History" '(observed "Reply confirmed")) :status)
+                'complete-prerequisite))
+    (dolist (pending '(nil (selected-buffer "work") (command "text-mode")))
+      (should-error (llm-test--review-decision-progress nil nil "History" pending)))))
+
+(ert-deftest llm-test-progress-review-rejects-elisp-recovery ()
+  "The additional chat path cannot supply an evaluation operation."
+  (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+            ((symbol-function 'llm-test--planning-reference)
+             (lambda (&rest _) '(:commands ("eval-expression"))))
+            ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+            ((symbol-function 'llm-chat-async)
+             (lambda (_ prompt success _)
+               (should-not (llm-chat-prompt-tools prompt))
+               (funcall success
+                        "{\"status\":\"recover\",\"evidence\":\"Fix\",\"actions\":[{\"kind\":\"command\",\"value\":\"eval-expression\",\"description\":\"Eval\",\"context\":\"buffer\"}]}"))))
+    (should-error (llm-test--review-decision-progress
+                   nil nil "History" '(observed "Work done")))))
+
 (ert-deftest llm-test-free-planner-schema-requires-source-line-enum ()
   "The provider schema must permit and require the locally validated source."
   (let ((llm-test-free-decision-actions t))

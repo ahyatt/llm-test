@@ -103,6 +103,13 @@ Planned actions are suggestions.  Native UI bindings are added dynamically."
   :type 'natnum
   :group 'llm-test)
 
+(defcustom llm-test-decision-max-reviews 1
+  "Maximum planning-only progress reviews in a free decision test.
+Reviews can acknowledge an observed prerequisite or propose recovery actions.
+They cannot execute tools, bypass native facts, or change test assertions."
+  :type 'natnum
+  :group 'llm-test)
+
 (defcustom llm-test-planner-provider nil
   "Chat provider for the initial decision action plan.
 When nil, use the regular test chat provider.  Command-line tests may set
@@ -1601,7 +1608,10 @@ An ambiguous audit still requires checks during execution."
              :false-description "A concrete explicit ordering dependency is reversed")
             (make-llm-question-bool
              :name 'behavior
-             :instructions "Do the planned commands, prompt replies, and input formats agree with the native command help? Inspect delimiters, ordinary versus prefix-argument behavior, and conditional prompts."
+             :instructions
+             (if llm-test-free-decision-actions
+                 "Are mandatory prerequisite contracts compatible with native behavior? Routes are optional suggestions, not scripts: an absent conditional prompt or unsuitable suggested route can be skipped or replaced. Reject only a required operation/input contract that forces invalid behavior, not one recoverable route suggestion."
+               "Do the planned commands, prompt replies, and input formats agree with the native command help? Inspect delimiters, ordinary versus prefix-argument behavior, and conditional prompts.")
              :true-description "The procedure uses documented command effects and valid input formats"
              :false-description "A concrete operation or input format contradicts native help"))
            context))
@@ -2744,8 +2754,13 @@ Only returns proposals: chat never executes operations or changes assertions."
     (let* ((object (json-parse-string response :object-type 'alist
                                     :array-type 'list))
            (items (alist-get 'actions object)))
-      (unless (and (listp items) (< 0 (length items) 17))
-        (error "Catalog extension requires 1 to 16 actions"))
+      (or (llm-test--validated-catalog-actions emacs-info reference items)
+          (error "Catalog extension contained no valid operations")))))
+
+(defun llm-test--validated-catalog-actions (emacs-info reference items)
+  "Validate ITEMS against native REFERENCE in EMACS-INFO without executing."
+      (unless (and (listp items) (< (length items) 17))
+        (error "Catalog proposals require 0 to 16 actions"))
       (dolist (item items)
         (unless (and (member (alist-get 'kind item)
                              '("command" "key" "buffer-input" "minibuffer-input"))
@@ -2790,8 +2805,67 @@ Only returns proposals: chat never executes operations or changes assertions."
             (error
              (llm-test--log "[Rejected catalog proposal] %S: %s"
                             item (error-message-string err)))))
-        (unless accepted (error "Catalog extension contained no valid operations"))
-        (nreverse accepted)))))
+        (nreverse accepted)))
+
+(defun llm-test--review-decision-progress
+    (provider emacs-info context pending)
+  "Ask PROVIDER to review CONTEXT and PENDING prerequisite in EMACS-INFO.
+Only observed prerequisites may be acknowledged.  Recovery proposals use the
+same native validation as catalog extensions; assertions remain immutable."
+  (unless (memq 'json-response (llm-capabilities provider))
+    (error "Progress reviewer must advertise JSON schema support"))
+  (let* ((llm-warn-on-nonfree nil)
+         (reference (llm-test--planning-reference emacs-info "" context))
+         (actions (copy-tree (plist-get
+                              (plist-get llm-test--action-extension-schema :properties)
+                              :actions) t))
+         (_schema (setf (plist-get actions :minItems) 0))
+         (schema (list :type "object" :properties
+                       (list :status '(:type "string"
+                                       :enum ["complete-prerequisite" "recover" "stop"])
+                             :evidence '(:type "string") :actions actions)
+                       :required ["status" "evidence" "actions"]
+                       :additionalProperties :false))
+         (prompt
+          (llm-make-chat-prompt
+           (format "Native help:\n%s\nActive native bindings:\n%S\n\n%s"
+                   (plist-get reference :docs)
+                   (llm-test--decision-key-actions emacs-info) context)
+           :context
+           "Review a free Emacs agent that proposes stopping. You have no execution tools. Use current visible UI and actual recorded actions. Return complete-prerequisite ONLY when the CURRENT pending observed prerequisite's requested work actually completed; cite concrete history/frame evidence. It acknowledges that prerequisite, never an original assertion. Native identity/event prerequisites cannot be bypassed. Return recover with useful normal user command/key/literal input alternatives when required work remains or the cursor/selection is wrong. Return stop when the proposed failure is supported, a deliberately false original check is correctly false after its operations, or no useful recovery exists. Do not edit text to make a deliberately false check pass. Never change assertions, reinterpret success criteria, evaluate Elisp or suggest eval/load commands. Actions are independent proposals, not execution. Preserve exact input and explicitly required methods. Completed prompts need not remain visible; recorded input/confirmation and the resulting UI can prove completion. Do not repeat already completed typing or mode toggles. Copy any needed runtime literal from the CURRENT frame. Use empty actions for complete-prerequisite or stop."
+           :response-format schema :temperature 0 :max-tokens 2000))
+         response failure finished
+         (request
+          (llm-chat-async
+           provider prompt
+           (lambda (value) (setq response value finished t))
+           (lambda (type message)
+             (setq failure (format "%s: %s" type message) finished t)))))
+    (llm-test--log "[Progress review request]\n%s" context)
+    (let ((deadline (+ (float-time) 45)))
+      (while (and (not finished) (< (float-time) deadline)) (sit-for 0.1)))
+    (unless finished
+      (llm-cancel-request request)
+      (error "Progress review timed out"))
+    (when failure (error "Progress review failed: %s" failure))
+    (unless (stringp response) (error "Progress review returned no text"))
+    (llm-test--log "[Progress review response] %s" response)
+    (let* ((object (json-parse-string response :object-type 'alist :array-type 'list))
+           (status (alist-get 'status object))
+           (evidence (alist-get 'evidence object))
+           (items (alist-get 'actions object)))
+      (unless (and (member status '("complete-prerequisite" "recover" "stop"))
+                   (stringp evidence) (< 0 (length evidence) 3001))
+        (error "Invalid progress review"))
+      (when (and (equal status "complete-prerequisite")
+                 (not (eq (car pending) 'observed)))
+        (error "Progress review cannot bypass native facts or judge assertions"))
+      (when (and (not (equal status "recover")) items)
+        (error "Completed/stopped reviews cannot propose execution"))
+      (let ((accepted (llm-test--validated-catalog-actions emacs-info reference items)))
+        (when (and (equal status "recover") (not accepted))
+          (error "Recovery review has no valid operations"))
+        (list :status (intern status) :evidence evidence :actions accepted)))))
 
 (defun llm-test--free-action-applicable-p (action frame)
   "Whether ACTION's declared input context agrees with FRAME."
@@ -2969,7 +3043,7 @@ from chat without exposing execution tools."
          (suggestions (cl-loop for stage in stages
                                append (plist-get stage :actions)))
          (pool nil)
-         (stage-index 0) (check-index 0) (step 0) (extensions 0)
+         (stage-index 0) (check-index 0) (step 0) (extensions 0) (reviews 0)
          (completed-suggestions nil) (requirement-index 0)
          (last-action nil) (input-seen nil) (command-sequence 0)
          (history nil) (executed nil) (seen nil) (last-observation nil)
@@ -3134,7 +3208,24 @@ from chat without exposing execution tools."
                                                           (memq choice '(complete verify fail))))) (not confidence)
                                                           (< confidence llm-test-decision-min-confidence))
               (setq choice 'extend))
+            (when (and (memq choice '(stuck fail))
+                       (< reviews llm-test-decision-max-reviews))
+              (cl-incf reviews)
+              (condition-case err
+                  (let ((review (llm-test--review-decision-progress
+                                 (llm-test--planner-provider) emacs-info
+                                 (format "%s\nProposed stop: %s" context choice)
+                                 pending-requirement)))
+                    (push (format "Progress review: %S" review) history)
+                    (pcase (plist-get review :status)
+                      ('complete-prerequisite (setq choice 'complete))
+                      ('recover
+                       (setq pool (append (plist-get review :actions) pool)
+                             choice 'reviewed))))
+                (error (push (format "Progress review error: %s"
+                                     (error-message-string err)) history))))
             (pcase choice
+              ('reviewed nil)
               ('complete
                (push (format "Prerequisite %d observed: %S"
                              (1+ requirement-index) pending-requirement) history)

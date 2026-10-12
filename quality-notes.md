@@ -1150,3 +1150,25 @@ recorded typing/confirmation and resulting UI; do not mix it with a locked or
 absent assertion. Keep confidence thresholds unchanged. Prediction: recover the
 six inferred-state or ambiguous-progress failures without weakening original
 checks. Repeat the mixed pilot, then freeze the full comparison.
+
+
+B7 pilot (`backbone-capabilities-pilot`): **5/8 correct**. Both Fido and both
+Buffer Menu runs passed. One checkbox plan failed initial behavior audit despite
+routes being optional. Both panel runs completed the UI but their observed
+progress was too ambiguous for the decision verdict to accept before stopping.
+
+## B8: rare tool-free progress review, preserving decision execution
+
+Hypothesis: a regular chat model can resolve semantic completion ambiguity or
+suggest recovery when TypeSafe proposes stopping, without taking execution
+control. At most one review per test; log and measure it separately from catalog
+expansion and chat execution fallback. A review may acknowledge ONLY the current
+observed prerequisite with concrete frame/history evidence, propose native-validated
+user action choices, or confirm the stop. It cannot override native identity/event
+facts, pass assertions, change checks, or execute tools/Elisp. TypeSafe resumes
+control and still judges all original assertions. Initial free-plan behavior
+audit rejects incompatible mandatory contracts rather than recoverable optional
+route suggestions; the ordered audit remains unchanged.
+Prediction: resolve the two completed-panel stops and optional-route audit
+failure while preserving the five successes. Repeat the mixed pilot, then freeze
+all thirteen workflows twice; report review frequency and latency explicitly.

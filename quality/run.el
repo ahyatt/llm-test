@@ -36,6 +36,9 @@
 (defvar llm-test-quality-extension-calls 0)
 (defvar llm-test-quality-extension-seconds 0)
 (defvar llm-test-quality-extending nil)
+(defvar llm-test-quality-reviewing nil)
+(defvar llm-test-quality-review-calls 0)
+(defvar llm-test-quality-review-seconds 0)
 (defvar llm-test-quality-decision-calls 0)
 (defvar llm-test-quality-planner-seconds 0)
 (defvar llm-test-quality-decision-seconds 0)
@@ -54,6 +57,14 @@
                   (cl-incf llm-test-quality-extension-seconds
                            (- (float-time) start))))))
 
+(advice-add 'llm-test--review-decision-progress :around
+            (lambda (fn &rest args)
+              (cl-incf llm-test-quality-review-calls)
+              (let ((llm-test-quality-reviewing t) (start (float-time)))
+                (unwind-protect (apply fn args)
+                  (cl-incf llm-test-quality-review-seconds
+                           (- (float-time) start))))))
+
 (advice-add 'llm-test--plan-decision-actions :around
             #'llm-test-quality-time-planner)
 
@@ -62,7 +73,7 @@
   (cl-incf llm-test-quality-chat-calls)
   (if (llm-chat-prompt-tools (nth 1 args))
       (cl-incf llm-test-quality-fallback-calls)
-    (unless llm-test-quality-extending
+    (unless (or llm-test-quality-extending llm-test-quality-reviewing)
       (cl-incf llm-test-quality-planner-calls)))
   (apply fn args))
 
@@ -230,6 +241,8 @@
                         :seconds elapsed :chat_calls llm-test-quality-chat-calls
                         :planner_calls llm-test-quality-planner-calls
                         :fallback_chat_calls llm-test-quality-fallback-calls
+                        :review_calls llm-test-quality-review-calls
+                        :review_seconds llm-test-quality-review-seconds
                         :extension_calls llm-test-quality-extension-calls
                         :extension_seconds llm-test-quality-extension-seconds
                         :decision_calls llm-test-quality-decision-calls
