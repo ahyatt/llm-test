@@ -1634,16 +1634,18 @@ not keystrokes. The controller does not offer assertion Verify or Fail until
 all requirements have completion evidence. Routes remain suggestions.
 
 For each explicitly required operation leading to the checks, add a requirement
-with kind, value and source. Source is a short quote copied from the ORIGINAL
-setup or test that requires this work, never from native help or your own route.
-Command/key contracts are ONLY for identifiers explicitly named in that source
-quote. If the test describes a native operation without naming its function,
+with kind, value and source. Source is an array of IDs of the ORIGINAL source
+lines that require this work, chosen from the supplied enum. Cite the relevant
+lines, never native help or your own route. The source links must justify the
+requirement, not merely mention an unrelated object.
+Command/key contracts are ONLY for identifiers explicitly named in that cited source
+lines. If the test describes a native operation without naming its function,
 use observed evidence that the requested operation was performed; put your
 chosen function and keys in the route suggestions. For example 'mark it DONE
 with the ordinary Org TODO command' requires the native TODO operation, not
 any particular key. 'Use the Buffer Menu interface' requires selection through
 that interface, not buffer-menu-open, refreshing with g, searching or RET.
-Known selected-buffer and mode-enabled values must also be named in the source;
+Known selected-buffer and mode-enabled values must also be named in the cited source;
 otherwise describe their positive observed evidence. Do not invent exact input
 contracts for unspecified prose. Kinds: selected-buffer (exact name, observed selected with
 no active minibuffer), mode-enabled (exact mode name in the frame), command
@@ -1749,14 +1751,22 @@ already visible text. Keep assertions faithful even when they must fail. Limit
 the plan to 12 goals and 60 suggested operations and checks in total."
   "Planning guidance for goals whose routes remain open to exploration.")
 
+(defun llm-test--spec-source-lines (setup test)
+  "Return stable source IDs paired with nonempty lines of SETUP and TEST."
+  (cl-loop for (prefix . text) in (list (cons "setup" setup) (cons "test" test))
+           append (cl-loop for line in (split-string text "\n") for i from 1
+                           unless (string-empty-p (string-trim line))
+                           collect (cons (format "%s-%d" prefix i)
+                                         (string-trim line)))))
+
 (defun llm-test--prerequisite-source-error (requirement setup test)
   "Return a source-attribution defect for REQUIREMENT in SETUP and TEST."
   (let* ((kind (car requirement)) (value (cadr requirement))
-         (source (nth 2 requirement))
-         (normalize (lambda (text)
-                      (replace-regexp-in-string "[[:space:]]+" " "
-                                                (string-trim text))))
-         (original (funcall normalize (concat setup "\n" test)))
+         (ids (nth 2 requirement))
+         (lines (llm-test--spec-source-lines setup test))
+         (source (and (listp ids)
+                      (mapconcat (lambda (id) (or (cdr (assoc id lines)) ""))
+                                 ids " ")))
          (names (pcase value
                   ("RET" '("RET" "Return" "Enter" "C-m"))
                   ("TAB" '("TAB" "Tab" "C-i"))
@@ -1766,10 +1776,10 @@ the plan to 12 goals and 60 suggested operations and checks in total."
                   (_ (list value))))
          (case-fold-search nil))
     (cond
-     ((or (not (stringp source)) (string-empty-p (string-trim source)))
-      (format "Prerequisite %S needs a quote from the original specification" requirement))
-     ((not (string-match-p (regexp-quote (funcall normalize source)) original))
-      (format "Prerequisite source is not in the original specification: %s" source))
+     ((or (not ids) (not (listp ids)) (> (length ids) 12)
+          (seq-some (lambda (id) (not (assoc id lines))) ids))
+      (format "Prerequisite %S needs valid source line IDs from the original specification"
+              requirement))
      ((and (memq kind '(command key selected-buffer mode-enabled))
            (not (seq-some
                  (lambda (name)
@@ -1789,6 +1799,7 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
     (error "Planner provider does not advertise JSON schema support"))
   (let* ((llm-warn-on-nonfree nil)
          (reference (llm-test--planning-reference emacs-info setup test))
+         (sources (llm-test--spec-source-lines setup (or original-test test)))
          (schema (copy-tree llm-test--action-plan-response-schema t))
          (_free-schema
           (when llm-test-free-decision-actions
@@ -1811,17 +1822,29 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                                                         "key" "buffer-input" "minibuffer-input"
                                                         "observed"])
                                           :value (:type "string")
-                                          :source (:type "string"))
+                                          :source
+                                          (:type "array" :minItems 1 :maxItems 12
+                                                 :items (:type "string" :enum nil)))
                                    :required ["kind" "value" "source"]
                                    :additionalProperties :false)))
+              (setf (plist-get
+                     (plist-get
+                      (plist-get
+                       (plist-get
+                        (plist-get (plist-get stage :properties) :requirements)
+                        :items) :properties) :source) :items)
+                    (list :type "string" :enum (vconcat (mapcar #'car sources))))
               (setf (plist-get (plist-get (plist-get stage :properties) :checks)
                                :minItems) 0)
               (setf (plist-get stage :required)
                     ["goal" "actions" "checks" "requirements"]))))
          (prompt
           (llm-make-chat-prompt
-           (format "Setup:\n%s\n\nTest:\n%s\n\nNative mode commands and documentation:\n%s"
-                   setup test (plist-get reference :docs))
+           (format "Setup:\n%s\n\nTest:\n%s\n\nOriginal source line IDs (use these for prerequisites):\n%s\n\nNative mode commands and documentation:\n%s"
+                   setup test
+                   (mapconcat (lambda (entry) (format "%s: %s" (car entry) (cdr entry)))
+                              sources "\n")
+                   (plist-get reference :docs))
            :context
            (concat
             "Plan this Emacs test as ordered milestones. Return JSON with "
@@ -2398,8 +2421,9 @@ Return a test result on a confident verdict, or nil to use chat."
                               (if (equal kind "key")
                                   (llm-test--canonical-key value) value))
                         (when source
-                          (unless (and (stringp source) (< 0 (length source) 2001))
-                            (error "Invalid prerequisite source quote"))
+                          (unless (and (listp source) (< 0 (length source) 13)
+                                       (seq-every-p #'stringp source))
+                            (error "Invalid prerequisite source line IDs"))
                           (list source)))))
                    (cdr requirements)))
             (push (list :goal goal :actions actions

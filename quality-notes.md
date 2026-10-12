@@ -1103,3 +1103,26 @@ schema still omitted that property and forbade additional fields. The provider
 correctly omitted it. Preserve these invalid measurements, add a regression
 inspecting the actual free-planner response schema, and amend B5 before repeating
 as `backbone-source-pilot-fixed`. Do not attribute these failures to model quality.
+
+
+B5 corrected schema pilot (`backbone-source-pilot-fixed`): **2/8 correct**.
+Both panel runs passed. The quote-copying validation rejected wrapped source
+clauses: Emacs `[[:space:]]` does not collapse newline characters, despite the
+intended normalization. Both menu plans also attempted a selected-buffer contract
+for a native UI buffer name absent from the original text. Keep these results;
+they do not establish performance of a functioning source-link representation.
+
+## B6: enum source line IDs instead of copied quotations
+
+Hypothesis: source attribution should be represented as stable IDs constrained
+by the provider schema, not copied free text. Generate IDs for original nonempty
+setup/test lines, preserving physical line numbers. Each requirement cites one
+or more IDs from that enum; resolve them locally and verify named identity
+contracts against the cited original lines. Native help and repair feedback have
+no IDs. This removes quote/line-wrapping errors, shortens planner output, and
+keeps source validation independent of generated routes. IDs establish origin,
+not full semantic correctness; the initial plan audit and original assertions
+remain necessary.
+Prediction: retain source grounding while recovering the six source-format or
+route-binding failures. Repeat the eight-run B5 mixed pilot before freezing the
+broader suite. No task-specific paths, condition checks or scripting are added.

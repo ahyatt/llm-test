@@ -293,22 +293,22 @@ function concatenates them into a single string."
   (let ((setup "Enable fido-mode.")
         (test "Use C-x b and RET. Select the generated buffer using its menu."))
     (should-not (llm-test--prerequisite-source-error
-                 '(mode-enabled "fido-mode" "Enable fido-mode.") setup test))
+                 '(mode-enabled "fido-mode" ("setup-1")) setup test))
     (should-not (llm-test--prerequisite-source-error
-                 '(key "C-x b" "Use C-x b and RET.") setup test))
+                 '(key "C-x b" ("test-1")) setup test))
     (should (llm-test--prerequisite-source-error
-             '(key "g" "Select the generated buffer using its menu.") setup test))
+             '(key "g" ("test-1")) setup test))
     (should (llm-test--prerequisite-source-error
              '(command "buffer-menu-open"
-                       "Select the generated buffer using its menu.") setup test))
+                       ("test-1")) setup test))
     (should-not (llm-test--prerequisite-source-error
                  '(observed "A native menu selection was performed"
-                            "Select the generated buffer using its menu.") setup test))
+                            ("test-1")) setup test))
     (should (llm-test--prerequisite-source-error
-             '(command "buffer-menu-open" "Call buffer-menu-open from the repaired plan")
+             '(command "buffer-menu-open" ("feedback-1"))
              setup test))))
 
-(ert-deftest llm-test-free-planner-schema-requires-source-quotes ()
+(ert-deftest llm-test-free-planner-schema-requires-source-line-enum ()
   "The provider schema must permit and require the locally validated source."
   (let ((llm-test-free-decision-actions t))
     (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
@@ -321,12 +321,15 @@ function concatenates them into a single string."
                         (item (plist-get (plist-get (plist-get stage :properties)
                                                    :requirements) :items)))
                    (should (plist-get (plist-get item :properties) :source))
-                   (should (member "source" (append (plist-get item :required) nil))))
+                   (should (member "source" (append (plist-get item :required) nil)))
+                   (let ((source (plist-get (plist-get item :properties) :source)))
+                     (should (equal (plist-get (plist-get source :items) :enum)
+                                    ["setup-1" "test-1"]))))
                  (funcall success
                           (concat "{\"instructions\":\"Test\",\"stages\":["
                                   "{\"goal\":\"Configured\",\"requirements\":["
                                   "{\"kind\":\"mode-enabled\",\"value\":\"text-mode\","
-                                  "\"source\":\"Enable text-mode.\"}],\"actions\":["
+                                  "\"source\":[\"setup-1\"]}],\"actions\":["
                                   "{\"kind\":\"command\",\"value\":\"text-mode\","
                                   "\"description\":\"Mode\",\"optional\":false,"
                                   "\"context\":\"buffer\"}],\"checks\":[\"Text visible\"]}]}")))))
