@@ -1214,3 +1214,33 @@ These changes address actual UI applicability and failure handling, not fixture
 names, row counts or scripted target selection.
 Prediction: recover B9's two failures without extra chat execution; repeat the
 mixed pilot, then freeze all thirteen workflows twice and report every outcome.
+
+
+B10 frozen comparison (backbone-final-confirmation): **20/26 correct**:
+18/22 original, 2/4 exploration, overall median **12.7 seconds**. The original
+free baseline remains better (23/26). Failures include both Ido runs blocked by
+input kind/context mismatches, a valid Org checkbox method rejected because its
+function ID was not literally spelled in the prose, query-replace recovery keys
+assigned to the buffer despite an active one-key reader, and both token runs
+that stopped. Preserve the full comparison; do not report targeted pilots as
+general reliability.
+
+## B11: route ranking, semantic native methods and one input schema
+
+Hypothesis: action confidence and assertion confidence serve different purposes.
+A low ranking margin among useful, applicable actions is not proof that the
+catalog lacks an operation. Execute the highest-ranked valid action by default,
+keeping assertion/progress thresholds unchanged; explicit extend/stuck signals
+still request bounded help. Translate native command methods from ordinary
+language through semantic audit and native inventory validation rather than
+requiring their exact function spelling in prose. Keys remain tied to explicit
+source bindings; arbitrary mandatory route helpers are rejected by the audit.
+
+Use one public input kind plus its channel, normalizing to internal buffer or
+minibuffer input. This removes redundant schema choices that generated unusable
+buffer-input/context=minibuffer proposals. Current one-event recovery keys bind
+to an active key reader even when the model labels its context as buffer. All
+proposal validation, writable/search-channel gating and immutable original
+assertions remain in place. Prediction: recover the six frozen failures, with
+fewer unnecessary catalog requests. Freeze a fresh full comparison after the
+mixed regression pilot; keep all results even if the hypothesis fails.

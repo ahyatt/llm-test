@@ -103,6 +103,14 @@ Planned actions are suggestions.  Native UI bindings are added dynamically."
   :type 'natnum
   :group 'llm-test)
 
+(defcustom llm-test-free-action-min-confidence 0.0
+  "Minimum confidence for an applicable free-mode action or control signal.
+Several routes can be useful, so low separation does not imply missing actions.
+Assertion and prerequisite judgments still use
+`llm-test-decision-min-confidence'."
+  :type 'float
+  :group 'llm-test)
+
 (defcustom llm-test-decision-max-reviews 1
   "Maximum planning-only progress reviews in a free decision test.
 Reviews can acknowledge an observed prerequisite or propose recovery actions.
@@ -1390,6 +1398,13 @@ OPERATIONS-ONLY allows an internal stage catalog without assertions."
 	  (let ((kind (alist-get "kind" item nil nil #'string=))
 		(value (alist-get "value" item nil nil #'string=))
 		(description (alist-get "description" item nil nil #'string=)))
+            (when (member kind '("input" "buffer-input" "minibuffer-input"))
+              (let ((context (alist-get "context" item nil nil #'string=)))
+                (pcase context
+                  ("buffer" (setq kind "buffer-input"))
+                  ("minibuffer" (setq kind "minibuffer-input"))
+                  (_ (when (equal kind "input")
+                       (error "Input requires a buffer or minibuffer channel"))))))
             ;; A key such as M-< is occasionally mislabeled as a command.
             ;; Only convert a real safe native binding, never arbitrary text.
             (when (and (equal kind "command") (stringp value)
@@ -1613,7 +1628,7 @@ An ambiguous audit still requires checks during execution."
              :name 'behavior
              :instructions
              (if llm-test-free-decision-actions
-                 "Are mandatory prerequisite contracts compatible with native behavior? Routes are optional suggestions, not scripts: an absent conditional prompt or unsuitable suggested route can be skipped or replaced. Reject only a required operation/input contract that forces invalid behavior, not one recoverable route suggestion."
+                 "Do mandatory command contracts actually implement the cited requested native operation, rather than an arbitrary route helper? Are mandatory prerequisite contracts compatible with native behavior? Routes are optional suggestions, not scripts: an absent conditional prompt or unsuitable suggested route can be skipped or replaced. Reject only a required operation/input contract that forces invalid behavior, not one recoverable route suggestion."
                "Do the planned commands, prompt replies, and input formats agree with the native command help? Inspect delimiters, ordinary versus prefix-argument behavior, and conditional prompts.")
              :true-description "The procedure uses documented command effects and valid input formats"
              :false-description "A concrete operation or input format contradicts native help"))
@@ -1651,8 +1666,10 @@ with kind, value and source. Source is an array of IDs of the ORIGINAL source
 lines that require this work, chosen from the supplied enum. Cite the relevant
 lines, never native help or your own route. The source links must justify the
 requirement, not merely mention an unrelated object.
-Command/key contracts are ONLY for identifiers explicitly named in that cited source
-lines. If the test describes a native operation without naming its function,
+Key contracts are ONLY for bindings explicitly named in their cited source
+lines. Command contracts may translate a requested native operation into its
+actual interactive entry point using native help; preserve explicitly named
+commands and never make an arbitrary route helper mandatory. If the test describes a native operation without naming its function,
 use observed evidence that the requested operation was performed; put your
 chosen function and keys in the route suggestions. For example 'mark it DONE
 with the ordinary Org TODO command' requires the native TODO operation, not
@@ -1729,12 +1746,13 @@ dependent suggestions: positioning before searching or editing; setup before
 its use. The model may substitute equivalent user operations and choose native
 alternatives while retaining explicit requirements. Each action has kind,
 value, description, optional and context. Kinds command (interactive command
-name without arguments), key (one native Emacs kbd binding), buffer-input and
-minibuffer-input (literal text with no implicit RET). Context is buffer,
+name without arguments), key (one native Emacs kbd binding), and input
+(literal text with no implicit RET; context chooses its buffer/minibuffer channel). Context is buffer,
 minibuffer, or key-prompt. Describe purpose and applicability. Minibuffer
 input and confirmations are context=minibuffer; single-key confirmation
 responses are context=key-prompt. Commands and ordinary buffer typing use
-context=buffer. The optional flag is a suggestion, not an execution gate in
+context=buffer. Input for names, arguments or other minibuffer replies uses
+kind=input with context=minibuffer; there are not separate input kind names. The optional flag is a suggestion, not an execution gate in
 this free agent.
 
 For text only known after a UI opens, use kind=request-input, value describing
@@ -1809,7 +1827,7 @@ NATIVE-HELP can establish exact names of native UI buffers."
      ((and (memq kind '(selected-buffer-prefix selected-buffer-suffix))
            (not (string-match-p (regexp-quote value) source)))
       (format "Buffer pattern prerequisite %S must cite its literal prefix/suffix" requirement))
-     ((and (memq kind '(command key))
+     ((and (eq kind 'key)
            (not (seq-some
                  (lambda (name)
                    (string-match-p
@@ -1840,7 +1858,7 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                                       :items))
                    (kind (plist-get (plist-get action :properties) :kind)))
               (setf (plist-get kind :enum)
-                    (vconcat (plist-get kind :enum) ["request-input"]))
+                    ["command" "key" "input" "request-input"])
               (setf (plist-get (plist-get stage :properties) :requirements)
                     '(:type "array" :maxItems 12
                             :items
@@ -1870,10 +1888,16 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                     ["goal" "actions" "checks" "requirements"]))))
          (prompt
           (llm-make-chat-prompt
-           (format "Setup:\n%s\n\nTest:\n%s\n\nOriginal source line IDs (use these for prerequisites):\n%s\n\nNative mode commands and documentation:\n%s"
+           (format "Setup:\n%s\n\nTest:\n%s%s\n\nNative mode commands and documentation:\n%s"
                    setup test
-                   (mapconcat (lambda (entry) (format "%s: %s" (car entry) (cdr entry)))
-                              sources "\n")
+                   (if llm-test-free-decision-actions
+                       (concat
+                        "\n\nOriginal source line IDs (use these for prerequisites):\n"
+                        (mapconcat
+                         (lambda (entry)
+                           (format "%s: %s" (car entry) (cdr entry)))
+                         sources "\n"))
+                     "")
                    (plist-get reference :docs))
            :context
            (concat
@@ -2720,7 +2744,7 @@ or transient matches."
       (:type "object"
        :properties
        (:kind (:type "string"
-               :enum ["command" "key" "buffer-input" "minibuffer-input"])
+               :enum ["command" "key" "input"])
         :value (:type "string")
         :description (:type "string")
         :context (:type "string"
@@ -2750,8 +2774,8 @@ Only returns proposals: chat never executes operations or changes assertions."
             "operations, including missing literal input. Operations are "
             "independent choices, not an ordered script. Each has kind, value, "
             "description and context. Kinds: command (interactive name without "
-            "arguments), key (one Emacs kbd binding), buffer-input and "
-            "minibuffer-input (literal text without an implicit RET). Context "
+            "arguments), key (one Emacs kbd binding), and input (literal text "
+            "without an implicit RET; context chooses its channel). Context "
             "is buffer, minibuffer, or key-prompt. A command that prompts needs "
             "separate input and confirmation choices. Supply those as well. "
             "Include useful navigation, recovery or help inspection when "
@@ -2795,10 +2819,18 @@ Only returns proposals: chat never executes operations or changes assertions."
         (error "Catalog proposals require 0 to 16 actions"))
       (dolist (item items)
         (unless (and (member (alist-get 'kind item)
-                             '("command" "key" "buffer-input" "minibuffer-input"))
+                             '("command" "key" "input" "buffer-input" "minibuffer-input"))
                      (member (alist-get 'context item)
                              '("buffer" "minibuffer" "key-prompt")))
           (error "Invalid extension operation or context: %S" item)))
+      (when emacs-info
+        (let ((frame (json-parse-string (llm-test--decision-frame emacs-info)
+                                        :object-type 'alist :false-object nil)))
+          (when (alist-get 'input-request frame)
+            (dolist (item items)
+              (when (and (equal (alist-get 'kind item) "key")
+                         (= (length (kbd (alist-get 'value item))) 1))
+                (setf (alist-get 'context item) "key-prompt"))))))
       ;; Reuse the defensive parser, supplying an internal dummy check.
       (let (accepted)
         (dolist (item items)
@@ -3248,13 +3280,16 @@ from chat without exposing execution tools."
                  (choice (and (llm-decision-choice-p answer)
                               (llm-decision-choice-choice answer)))
                  (confidence (and (llm-decision-choice-p answer)
-                                  (llm-decision-choice-confidence answer))))
+                                  (llm-decision-choice-confidence answer)))
+                 (minimum (if (assq choice choices)
+                              llm-test-free-action-min-confidence
+                            llm-test-decision-min-confidence)))
             (llm-test--log "[Free decision context %d]\n%s" step context)
             (llm-test--log "[Free decision choices] %S" choices)
             (llm-test--log "[Free decision %d] %s (%s)" step choice confidence)
             (when (or (not (or (assq choice choices) (and (assq choice verdict-choices)
                                                           (memq choice '(complete verify fail))))) (not confidence)
-                                                          (< confidence llm-test-decision-min-confidence))
+                                                          (< confidence minimum))
               (setq choice 'extend))
             (when (and (or (memq choice '(stuck fail))
                            (and (eq choice 'extend)

@@ -70,6 +70,28 @@ function concatenates them into a single string."
     (should (equal (car (plist-get plan :actions))
                    '(buffer-input "Hello" "Type greeting")))))
 
+(ert-deftest llm-test-input-plan-normalizes-the-declared-channel ()
+  "One input kind follows the channel; legacy mismatches normalize too."
+  (dolist (kind '("input" "buffer-input"))
+    (let* ((response
+            (format "{\"instructions\":\"Enter name\",\"actions\":[{\"kind\":\"%s\",\"value\":\"work\",\"description\":\"Type name\",\"context\":\"minibuffer\"},{\"kind\":\"verify\",\"value\":\"Selected\",\"description\":\"Check\"}]}" kind))
+           (plan (llm-test--parse-action-plan response)))
+      (should (eq (caar (plist-get plan :actions)) 'minibuffer-input))))
+  (should-error
+   (llm-test--parse-action-plan
+    "{\"instructions\":\"Reply\",\"actions\":[{\"kind\":\"input\",\"value\":\"!\",\"description\":\"Reply\",\"context\":\"key-prompt\"}]}")))
+
+(ert-deftest llm-test-catalog-key-reply-uses-the-active-reader ()
+  "A one-key recovery reply uses the live key reader's channel."
+  (cl-letf (((symbol-function 'llm-test--decision-frame)
+             (lambda (_) "{\"input-request\":\"Replace?\"}")))
+    (let ((actions
+           (llm-test--validated-catalog-actions
+            'emacs nil
+            '(((kind . "key") (value . "!") (description . "Replace all")
+               (context . "buffer"))))))
+      (should (equal (nth 4 (car actions)) "key-prompt")))))
+
 (ert-deftest llm-test-action-plan-request-uses-kind-enum-schema ()
   "The chat planner should request a structured catalog of known kinds."
   (let ((prompt nil)
@@ -289,7 +311,7 @@ function concatenates them into a single string."
       (llm-test--stop-emacs info))))
 
 (ert-deftest llm-test-prerequisite-attribution-keeps-routes-optional ()
-  "Reject inferred exact routes and quotes from generated plan feedback."
+  "Ground keys literally and native methods in original source lines."
   (let ((setup "Enable fido-mode.")
         (test "Use C-x b and RET. Select the generated buffer using its menu."))
     (should-not (llm-test--prerequisite-source-error
@@ -298,7 +320,7 @@ function concatenates them into a single string."
                  '(key "C-x b" ("test-1")) setup test))
     (should (llm-test--prerequisite-source-error
              '(key "g" ("test-1")) setup test))
-    (should (llm-test--prerequisite-source-error
+    (should-not (llm-test--prerequisite-source-error
              '(command "buffer-menu-open"
                        ("test-1")) setup test))
     (should-not (llm-test--prerequisite-source-error
@@ -562,7 +584,7 @@ function concatenates them into a single string."
                        (cons 'action
                              (make-llm-decision-choice
                               :choice (if (= calls 1) 'extend 'a0)
-                              :confidence 0.95))))))
+                              :confidence 0.05))))))
       (should (llm-test-result-passed-p
                (llm-test--run-free-decision-test
                 nil nil "" ""
