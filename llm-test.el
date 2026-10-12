@@ -1645,8 +1645,9 @@ chosen function and keys in the route suggestions. For example 'mark it DONE
 with the ordinary Org TODO command' requires the native TODO operation, not
 any particular key. 'Use the Buffer Menu interface' requires selection through
 that interface, not buffer-menu-open, refreshing with g, searching or RET.
-Known selected-buffer and mode-enabled values must also be named in the cited source;
-otherwise describe their positive observed evidence. Do not invent exact input
+Selected-buffer and mode-enabled may identify inferred native UI states needed
+for the cited work; use their actual native names, not display labels. For
+runtime-unknown names use observed evidence, not an invented exact identity. Do not invent exact input
 contracts for unspecified prose. Kinds: selected-buffer (exact name, observed selected with
 no active minibuffer), mode-enabled (exact mode name in the frame), command
 (interactive name, actual invocation), key (exact explicitly requested binding),
@@ -1780,7 +1781,7 @@ the plan to 12 goals and 60 suggested operations and checks in total."
           (seq-some (lambda (id) (not (assoc id lines))) ids))
       (format "Prerequisite %S needs valid source line IDs from the original specification"
               requirement))
-     ((and (memq kind '(command key selected-buffer mode-enabled))
+     ((and (memq kind '(command key))
            (not (seq-some
                  (lambda (name)
                    (string-match-p
@@ -2017,12 +2018,21 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                                   append (plist-get stage :actions))
                        (plist-get plan :actions))))
         (dolist (mode (llm-test--decision-named-commands setup))
-          (unless (seq-some
+          (unless (or (and llm-test-free-decision-actions
+                           (seq-some
+                            (lambda (stage)
+                              (seq-some
+                               (lambda (requirement)
+                                 (and (memq (car requirement) '(command mode-enabled))
+                                      (equal (cadr requirement) (symbol-name mode))))
+                               (plist-get stage :requirements)))
+                            (plist-get plan :stages)))
+                      (seq-some
                    (lambda (action)
                      (and (memq (car action) '(command minibuffer-input verify))
                           (string-match-p
                            (regexp-opt (list (symbol-name mode)) 'symbols)
-                           (format "%s" (cadr action))))) actions)
+                           (format "%s" (cadr action))))) actions))
             (error "Plan omits setup mode %s; include its requested operation and an observable check"
                    mode))))
       (llm-test--log "[Plan instructions] %s" (plist-get plan :instructions))
@@ -2827,6 +2837,11 @@ Only returns proposals: chat never executes operations or changes assertions."
          (actions
           (append (plist-get stage :actions) pool
                   (cl-loop for requirement in (plist-get stage :requirements)
+                           when (memq (car requirement) '(command mode-enabled))
+                           collect (list 'command (intern (cadr requirement))
+                                         "Native operation for the pending requirement"
+                                         nil "buffer"))
+                  (cl-loop for requirement in (plist-get stage :requirements)
                            when (memq (car requirement)
                                       '(buffer-input minibuffer-input))
                            collect (list (car requirement) (cadr requirement)
@@ -3024,9 +3039,9 @@ from chat without exposing execution tools."
              (verdict-choices
               (cond
                ((eq (car pending-requirement) 'observed)
-                `((complete . ,(format "Prerequisite observed: %s"
+                `((complete . ,(format "Complete: this requested work was performed: %s"
                                        (cadr pending-requirement)))
-                  (continue . "Continue: this prerequisite outcome is not yet observed")))
+                  (continue . "Continue: this required work or its evidence is still missing")))
                (pending-requirement nil)
                (t `((verify . ,(format "Verify/%s" (cadr check)))
                     (fail . ,(format "Fail/Observed contradiction: %s" (cadr check)))
@@ -3092,7 +3107,9 @@ from chat without exposing execution tools."
                              :name 'verdict
                              :choices verdict-choices
                              :instructions
-                             "Judge ONLY the CURRENT assertion and CURRENT goal using the ACTUAL execution ledger and current or recorded observations. A visibly true goal is not complete when its explicitly requested runtime operations are missing. Already-provided startup facts are preconditions, not extra work to repeat or rediscover. Later goals do not need to be completed before this intermediate assertion; do not perform later-goal operations while checking it. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction AFTER the intended required actions have actually completed. Selecting the wrong navigation target is an unfinished operation, not a completed selection of the requested target: Continue and recover. A missing positive outcome while permitted work or recovery remains is Continue. Preserve deliberately false assertions after their correct operations; do not edit text to force them true. Suggested operations may be replaced by equivalent user actions, but every explicitly requested operation must happen. Never change a false assertion to make it pass. When a pending observed prerequisite is shown, judge ONLY that positive prerequisite outcome; complete acknowledges it, not the original assertion.")))
+                             (if pending-requirement
+                                 "Judge ONLY the CURRENT pending prerequisite using actual actions, native invocation events, and current or recorded frames. Complete means its original requested work has happened; it does not pass or fail a test assertion. Previously visible prompts and input need not remain visible after completion. A reply can be complete after its prompt closes: use the recorded typing, confirmation, and resulting UI as evidence. Do not judge the locked or absent assertion. Continue only when that prerequisite work or its evidence is still missing."
+                             "Judge ONLY the CURRENT assertion and CURRENT goal using the ACTUAL execution ledger and current or recorded observations. A visibly true goal is not complete when its explicitly requested runtime operations are missing. Already-provided startup facts are preconditions, not extra work to repeat or rediscover. Later goals do not need to be completed before this intermediate assertion; do not perform later-goal operations while checking it. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction AFTER the intended required actions have actually completed. Selecting the wrong navigation target is an unfinished operation, not a completed selection of the requested target: Continue and recover. A missing positive outcome while permitted work or recovery remains is Continue. Preserve deliberately false assertions after their correct operations; do not edit text to force them true. Suggested operations may be replaced by equivalent user actions, but every explicitly requested operation must happen. Never change a false assertion to make it pass. When a pending observed prerequisite is shown, judge ONLY that positive prerequisite outcome; complete acknowledges it, not the original assertion."))))
                     (list (make-llm-question-choice
                            :name 'action :choices choices
                            :instructions

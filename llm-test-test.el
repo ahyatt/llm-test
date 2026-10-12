@@ -304,9 +304,20 @@ function concatenates them into a single string."
     (should-not (llm-test--prerequisite-source-error
                  '(observed "A native menu selection was performed"
                             ("test-1")) setup test))
+    (should-not (llm-test--prerequisite-source-error
+                 '(selected-buffer "*Buffer List*" ("test-1")) setup test))
     (should (llm-test--prerequisite-source-error
              '(command "buffer-menu-open" ("feedback-1"))
              setup test))))
+
+(ert-deftest llm-test-free-catalog-exposes-required-mode-capability ()
+  "A native mode requirement remains actionable without a scripted mode step."
+  (cl-letf (((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil)))
+    (let ((catalog (llm-test--free-action-catalog
+                    nil '(:requirements ((mode-enabled "text-mode" ("setup-1"))))
+                    nil nil)))
+      (should (= (length catalog) 1))
+      (should (equal (seq-take (car catalog) 2) '(command text-mode))))))
 
 (ert-deftest llm-test-free-planner-schema-requires-source-line-enum ()
   "The provider schema must permit and require the locally validated source."

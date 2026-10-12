@@ -1126,3 +1126,27 @@ remain necessary.
 Prediction: retain source grounding while recovering the six source-format or
 route-binding failures. Repeat the eight-run B5 mixed pilot before freezing the
 broader suite. No task-specific paths, condition checks or scripting are added.
+
+
+B6 pilot (`backbone-source-ids-pilot`): **2/8 correct**. Both Fido runs passed.
+The source enum works, but exact-source-name restrictions also rejected inferred
+native UI states such as selecting *Buffer List*. A setup mode requirement could
+be present without its route spelling out the mode command, and a legacy ordered
+route validator rejected it. One panel run reached Access granted; the observed
+reply prerequisite received majority support (0.65) but margin confidence 0.30,
+so it continued past completion and stopped. The question reused terminal
+assertion instructions even when that stage had no assertion.
+
+## B7: inferred UI states, native capabilities and focused progress judgment
+
+Hypothesis: source attribution should constrain mandatory operations, not forbid
+native UI evidence. Keep exact source naming for command/key contracts; allow
+inferred selected-buffer/mode facts tied to the cited work and validated native
+identities. Add command/mode requirements as direct native action alternatives,
+just as literal input contracts provide typing alternatives. Free plans may
+cover setup modes through these capabilities rather than a scripted route.
+Give observed-prerequisite judging its own instruction scope, using actual
+recorded typing/confirmation and resulting UI; do not mix it with a locked or
+absent assertion. Keep confidence thresholds unchanged. Prediction: recover the
+six inferred-state or ambiguous-progress failures without weakening original
+checks. Repeat the mixed pilot, then freeze the full comparison.
