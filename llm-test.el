@@ -480,6 +480,7 @@ The YAML should contain a single group document with keys:
                              (list :number win-num
                                    :buffer name
                                    :mode (with-current-buffer buf (symbol-name major-mode))
+                                   :read-only (with-current-buffer buf buffer-read-only)
                                    :minor-modes
                                    (with-current-buffer buf
                                      (apply #'vector
@@ -537,6 +538,8 @@ The YAML should contain a single group document with keys:
                                      (llm-test--window-contents-range
                                       mini-win (point-min) (point-max))))
                            (list :active nil))
+             :isearch-active (with-current-buffer (window-buffer (selected-window))
+                               (bound-and-true-p isearch-mode))
              :command-events (vconcat (reverse llm-test--command-events))
              :message msg)))))"
   "Elisp code to be loaded in the test Emacs to support frame state capture.")
@@ -2005,23 +2008,34 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                                  (not (plist-member stage :requirements)))
                                (plist-get plan :stages))))
         (error "Free plan requires explicit prerequisite lists"))
-      ;; Validate even if a provider treats the JSON schema as advisory.
+      ;; Free routes are proposals; reject invalid candidates, not faithful goals.
       (when reference
-        (dolist (action
-                 (if (plist-get plan :stages)
-                     (cl-loop for stage in (plist-get plan :stages)
-                              append (plist-get stage :actions))
-                   (plist-get plan :actions)))
-          (pcase (car action)
-            ('key
-             (unless (member (cadr action) (plist-get reference :keys))
-               (error "Planned key is absent from native bindings: %s"
-                      (cadr action))))
-            ('command
-             (unless (member (symbol-name (cadr action))
-                             (plist-get reference :commands))
-               (error "Planned command is absent from native bindings: %s"
-                      (cadr action)))))))
+        (let (rejected)
+          (dolist (action
+                   (if (plist-get plan :stages)
+                       (cl-loop for stage in (plist-get plan :stages)
+                                append (plist-get stage :actions))
+                     (plist-get plan :actions)))
+            (let ((invalid
+                   (pcase (car action)
+                     ('key
+                      (not (or (member (cadr action) (plist-get reference :keys))
+                               (and (equal (nth 4 action) "key-prompt")
+                                    (= (length (kbd (cadr action))) 1)))))
+                     ('command
+                      (not (member (symbol-name (cadr action))
+                                   (plist-get reference :commands)))))))
+              (when invalid
+                (if llm-test-free-decision-actions
+                    (progn
+                      (push action rejected)
+                      (llm-test--log "[Rejected initial route] %S" action))
+                  (error "Planned %s is absent from native bindings: %s"
+                         (car action) (cadr action))))))
+          (dolist (stage (plist-get plan :stages))
+            (setf (plist-get stage :actions)
+                  (seq-remove (lambda (action) (memq action rejected))
+                              (plist-get stage :actions))))))
       (when llm-test-free-decision-actions
         (dolist (stage (plist-get plan :stages))
           (dolist (requirement (plist-get stage :requirements))
@@ -2888,10 +2902,19 @@ same native validation as catalog extensions; assertions remain immutable."
 (defun llm-test--free-action-applicable-p (action frame)
   "Whether ACTION's declared input context agrees with FRAME."
   (let ((active (alist-get 'active (alist-get 'minibuffer frame)))
-        (reader (alist-get 'input-request frame)))
+        (reader (alist-get 'input-request frame))
+        (window (seq-find
+                 (lambda (window)
+                   (equal (alist-get 'number window)
+                          (alist-get 'number (alist-get 'selected-window frame))))
+                 (append (alist-get 'windows frame) nil))))
     (pcase (car action)
       ('minibuffer-input active)
-      ((or 'command 'buffer-input) (not (or active reader)))
+      ('command (not (or active reader)))
+      ('buffer-input
+       (and (not (or active reader))
+            (or (not (alist-get 'read-only window))
+                (alist-get 'isearch-active frame))))
       ('key (pcase (nth 4 action)
               ("buffer" (not (or active reader)))
               ("minibuffer" active)
@@ -2974,11 +2997,12 @@ same native validation as catalog extensions; assertions remain immutable."
                  (seq-filter
                   (lambda (entry)
                     (memq (car entry)
-                          '(number buffer mode point point-line point-column
+                          '(number buffer mode read-only point point-line point-column
                             point-line-text visible-start visible-end point-min
                             point-max display-transformed highlights lines)))
                   window))
                (append (alist-get 'windows frame) nil)))
+        (cons 'isearch-active (alist-get 'isearch-active frame))
         (cons 'minibuffer (alist-get 'minibuffer frame))
         (cons 'input-request (alist-get 'input-request frame))))
 
@@ -3232,7 +3256,9 @@ from chat without exposing execution tools."
                                                           (memq choice '(complete verify fail))))) (not confidence)
                                                           (< confidence llm-test-decision-min-confidence))
               (setq choice 'extend))
-            (when (and (memq choice '(stuck fail))
+            (when (and (or (memq choice '(stuck fail))
+                           (and (eq choice 'extend)
+                                (>= extensions llm-test-decision-max-extensions)))
                        (< reviews llm-test-decision-max-reviews))
               (cl-incf reviews)
               (condition-case err

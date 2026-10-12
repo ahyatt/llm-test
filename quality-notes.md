@@ -1194,3 +1194,23 @@ identity grounding, not a fixture-specific exception or generated predicate.
 Prediction: retain B8's seven successes and fix the static-placeholder menu
 failure; measure review use separately. Repeat the mixed pilot, then freeze the
 full original/exploration comparison with no further prompt changes.
+
+
+B9 pilot (backbone-buffer-pattern-pilot): **6/8 correct**, median **21.9 seconds**.
+One checkbox draft was rejected solely for an optional C-S-p route not present
+in the native inventory. One menu run typed a generated buffer name into the
+read-only table, dispatching its characters as commands, then exhausted catalog
+expansion without invoking its still-unused progress review. Keep these failures.
+
+## B10: input-channel applicability and recoverable optional routes
+
+Hypothesis: literal input choices require a writable buffer or active isearch,
+not a read-only command interface. Export those UI facts and gate buffer-input;
+native command/key choices remain available. Free-route candidates absent from
+the native inventory are logged and dropped, while mandatory contracts and the
+ordered executor remain strict. A catalog-budget stop can use its bounded
+progress review before terminating, just like an explicit stuck/fail signal.
+These changes address actual UI applicability and failure handling, not fixture
+names, row counts or scripted target selection.
+Prediction: recover B9's two failures without extra chat execution; repeat the
+mixed pilot, then freeze all thirteen workflows twice and report every outcome.

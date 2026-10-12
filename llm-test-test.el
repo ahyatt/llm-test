@@ -325,6 +325,18 @@ function concatenates them into a single string."
     (should-not (llm-test--prerequisite-evidence-p
                  '(selected-buffer-suffix "-other") frame nil))))
 
+(ert-deftest llm-test-literal-input-requires-an-editor-or-search-channel ()
+  "Read-only interfaces offer commands, while active search accepts text."
+  (let ((frame '((selected-window (number . 0))
+                 (windows . [((number . 0) (read-only . t))]))))
+    (should-not (llm-test--free-action-applicable-p
+                 '(buffer-input "name" "Type" nil "buffer") frame))
+    (should (llm-test--free-action-applicable-p
+             '(key "C-n" "Navigate" nil "buffer") frame))
+    (setf (alist-get 'isearch-active frame) t)
+    (should (llm-test--free-action-applicable-p
+             '(buffer-input "name" "Search" nil "buffer") frame))))
+
 (ert-deftest llm-test-free-catalog-exposes-required-mode-capability ()
   "A native mode requirement remains actionable without a scripted mode step."
   (cl-letf (((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil)))
