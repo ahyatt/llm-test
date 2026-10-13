@@ -1407,3 +1407,62 @@ Validation: 94/94 focused unit tests pass, compilation is clean, and doc/regexp
 linters are clean. Package lint retains the known deprecated `cl` shim warning
 needed by the upstream head tool dispatcher. The raw agent/LLM logs, frozen
 sources and portable measurements remain available for inspection.
+
+## B11 rerun after reported Wi-Fi problems
+
+The user reported that the earlier connection was poor and requested a fresh
+B11 batch. Run `backbone-b11-wifi-rerun` repeats all thirteen workflows twice,
+not just earlier failures. Implementation, prompts and harness are unchanged
+from B11 (`d2d8562`; report-only HEAD `5d6c8fb`); this was checked against the
+earlier frozen source bytes. Providers, model, temperature, routing, budgets
+and oracle behavior are unchanged. The locally loaded llm HEAD is `238ee26`.
+The real-provider metric remains independent correctness, with expected-negative
+judgments counted as correct; timings include every planning, decision, catalog
+and review request. Raw agent/LLM conversations and source snapshots are kept.
+
+Hypothesis: improved connectivity should substantially reduce the previous ten
+request-timeout failures and wall time. It does not by itself establish that
+input contracts or navigation quality improved. No code or prompt changes will
+be made during the rerun; preserve the earlier batch rather than overwrite it.
+
+### Connectivity rerun result and quota block
+
+The runner emitted 26 records, but only the first **11 original workflows**
+completed before OpenRouter refused further planning/catalog calls: the staged
+planner key reached its **$10 monthly limit**. The remaining 15 records are
+quota-blocked, including the partially executed first exploration workflow.
+The batch finished before the attempted stop could interrupt it; preserve every
+record and label quota failures explicitly rather than report 8/26 as agent
+quality. Exploration and the second original-workflow repetition remain
+uncompleted for this comparison. No key limit, credential, model or prompt was
+changed to work around the quota.
+
+| Matched B11 attempts: first original-workflow pass | Correct | Median | Request timeouts | False passes |
+| --- | ---: | ---: | ---: | ---: |
+| Earlier connectivity-affected batch | 7/11 | 32.9 s | 2 | 0 |
+| Fresh unchanged connectivity rerun | 8/11 | 11.9 s | 0 | 1 |
+
+This supports the user's observation that connectivity affected the earlier
+timings and availability. It is not a controlled proof that every old failure
+was network-caused: native contract and execution failures still occur, with
+two Fido failures and a new false pass. The new original-workflow pass used two
+catalog expansions, four progress reviews and zero tool execution fallback
+calls. Median timing includes every completed attempt, including failures.
+The source hash is unchanged from `d2d8562`; raw debug logs are retained at
+`quality/runs/backbone-b11-wifi-rerun/`.
+
+The false pass is case 7 (Org tags/deadline). The correct tags and date were set,
+but `workurgent` was also appended to the heading title. The agent judged its
+remaining checks true; the independent oracle correctly rejected the changed
+heading. Case 9 still required `(buffer-input "alpha")` although the native
+input happened in the minibuffer and the target buffer was selected. Case 10
+still required `(buffer-input "gam")`; repeated completion input became
+`gamgamgagagamgam`, and C-k invoked `icomplete-fido-kill`, opening a nested
+Kill buffer prompt instead of clearing the text. This is actual mode-dependent
+key behavior, not a timeout. Review proposed C-g recovery but the run failed.
+
+A complete fair rerun needs an available authorized Gemma planner quota. Do not
+replace Gemma or raise a paid key limit automatically to finish it. Keep this
+partial result separate from the earlier complete B11 batch and retain the
+earlier branch recommendation pending a complete comparison. This rerun
+changed only reports/measurements, not the implementation or scenario specs.

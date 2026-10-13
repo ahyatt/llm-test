@@ -188,6 +188,12 @@ request-timeout failures, so its timing comparison is inconclusive. See
 The ordered solution remains on ~experiment/decision-quality~ and the earlier
 free solution on ~experiment/free-decision-agent~. This branch is a prototype.
 
+A subsequent unchanged B11 rerun completed the eleven original workflows once
+at 8/11 correct, median 11.9 seconds, with no timeouts and one false pass. The
+planner key then exhausted its monthly quota, blocking exploration and the
+second repetition. This is a partial result; see the quality notes for the
+matched earlier comparison and quota classifications.
+
 ** Available Tools
 
 Chat agents, including decision fallbacks, use only user actions. There is no
