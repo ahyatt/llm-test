@@ -181,18 +181,15 @@ Reviews and catalog extensions are counted separately in the quality harness.
 Agent and ~llm-log~ conversations remain under ~quality/runs/~; portable metrics
 and findings are recorded separately. Free execution remains opt-in.
 
-The measured backbone variants did not improve reliability: B10 achieved 20/26
-correct versus the earlier free version's 23/26. B11 achieved 9/26 with ten
-request-timeout failures, so its timing comparison is inconclusive. See
-[[file:quality-notes.md][quality notes]] and [[file:quality/backbone-measurements.json][retained measurements]].
+The latest complete B11 rerun achieved 18/26 correct (17/22 original workflows
+and 1/4 exploration), median 13.3 seconds, with zero observed false passes.
+The raw logs contained no observed transport or quota errors. This remains an
+opt-in prototype because the reliability target was not met. See
+[[file:quality-notes.md][current quality notes]] and [[file:quality/backbone-measurements.json][retained measurements]].
+Current conclusions use only this complete eligible batch; the prior notebook
+is preserved in [[file:quality/quality-notes-history.md][the historical archive]].
 The ordered solution remains on ~experiment/decision-quality~ and the earlier
-free solution on ~experiment/free-decision-agent~. This branch is a prototype.
-
-A subsequent unchanged B11 rerun completed the eleven original workflows once
-at 8/11 correct, median 11.9 seconds, with no timeouts and one false pass. The
-planner key then exhausted its monthly quota, blocking exploration and the
-second repetition. This is a partial result; see the quality notes for the
-matched earlier comparison and quota classifications.
+free solution on ~experiment/free-decision-agent~.
 
 ** Available Tools
 
