@@ -367,3 +367,10 @@ non-binding reconsideration, never permission to pass or bypass an invocation.
 Regression coverage checks active-control filtering and event preservation.
 Repeat the complete focused EKG batch with no change to its assertions or
 persistent-state oracles, then rerun the core suite.
+
+Permission downgrade is explicitly non-binding: when a review claims completion
+without an observed-work scope, the controller only requests another assertion
+judgment and never advances a native contract. Original execution evidence and
+assertions remain unchanged. The bounded context retains all actions/judgments
+and compact input/status transitions; obsolete cursor snapshots cannot consume
+the model's context indefinitely.
