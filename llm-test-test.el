@@ -747,6 +747,24 @@ function concatenates them into a single string."
       (setf (alist-get 'minibuffer frame) '((active . t)))
       (should-not (llm-test--free-action-catalog nil nil nil frame)))))
 
+(ert-deftest llm-test-frame-includes-visible-line-prefixes ()
+  "Display-only hierarchy indentation is visible without changing stored text."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (progn
+          (llm-test--eval-in-emacs
+           info "(progn (switch-to-buffer \"prefixes\")
+                   (insert \"parent\\nchild\\n\")
+                   (put-text-property 8 14 'line-prefix \"   \"))")
+          (let* ((frame (json-parse-string (llm-test--decision-frame info)
+                                          :object-type 'alist :array-type 'list))
+                 (window (car (alist-get 'windows frame))))
+            (should (member "   child\n" (append (alist-get 'lines window) nil)))
+            (should (eq t (alist-get 'display-transformed window))))
+          (should (equal "\"parent\\nchild\\n\""
+                         (llm-test--eval-in-emacs info "(buffer-substring-no-properties (point-min) (point-max))"))))
+      (llm-test--stop-emacs info))))
+
 (ert-deftest llm-test-focus-selects-only-the-observed-live-window ()
   "Native focus changes selection and rejects a stale target after layout change."
   (let ((info (llm-test--start-emacs)))

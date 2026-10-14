@@ -288,3 +288,22 @@ visible focus will support both flows. Run each twice before the complete
 asynchronous create/plan/append workflow. EKG dependencies and fixture startup
 are validated separately; startup failure is not model-quality evidence.
 The EKG checkout used here is `93387bb`; it is read-only and unmodified.
+
+The first EKG pilot is retained but is not an eligible quality comparison:
+the empty-view assertion expected an obsolete literal message. The current
+checkout renders an empty notes view with a No current note header. Correct
+the scenario to check selection and emptiness, matching real behavior. The
+nonempty attempts also exposed omitted visible hierarchy guides: EKG uses
+line-prefix text properties, which the frame exporter did not include.
+
+## A3b: faithful visible prefixes and actual action effects
+
+Capture string line-prefix/wrap-prefix decorations in exported visual rows and
+mark such display as transformed, preserving the stored buffer text. A local
+regression validates visible indentation and unchanged raw text. This uses
+generic Emacs rendering properties, not EKG's private hierarchy fields.
+Action selection must compare the actual binding/effect and current target with
+its suggested purpose before acting or confirming a placement. Guessed cursor
+navigation is not proof that an active widget selection moved. Repeat both
+corrected EKG scenarios twice with real providers and persistent-state oracles.
+Prediction: both flows succeed without a fixed key script.

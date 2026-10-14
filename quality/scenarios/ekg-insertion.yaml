@@ -5,7 +5,7 @@ setup: |
   Begin in *scratch*. The task interface uses ekg-org-view-mode.
 tests:
   - description: |
-      Run ekg-org-view. Verify that the view says no org tasks were found.
+      Run ekg-org-view. Verify that the task view is selected and empty.
       Create a top-level task titled "Do my taxes" through the view's ordinary
       create interface. Enter its title only when the title minibuffer opens
       and confirm it. Refresh the view after creation.

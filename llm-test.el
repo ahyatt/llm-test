@@ -428,7 +428,17 @@ The YAML should contain a single group document with keys:
               (let ((line-end (point)))
                 (if (<= line-end line-start)
                     (goto-char end) ; avoid infinite loop
-                  (push (llm-test--window-contents-range w line-start line-end)
+                  (push (concat
+                         (let ((prefix (get-char-property
+                                        line-start
+                                        (if (= line-start
+                                               (save-excursion
+                                                 (goto-char line-start)
+                                                 (line-beginning-position)))
+                                            'line-prefix 'wrap-prefix) w)))
+                           (if (stringp prefix)
+                               (substring-no-properties prefix) \"\"))
+                         (llm-test--window-contents-range w line-start line-end))
                         lines)))))
           (nreverse lines))))))
 
@@ -460,6 +470,8 @@ The YAML should contain a single group document with keys:
   (with-current-buffer (window-buffer w)
     (let ((start (window-start w)) (end (window-end w t)))
       (and (or (text-property-not-all start end 'display nil)
+               (text-property-not-all start end 'line-prefix nil)
+               (text-property-not-all start end 'wrap-prefix nil)
                (text-property-not-all start end 'invisible nil)
                (cl-some (lambda (overlay)
                           (or (overlay-get overlay 'display)
@@ -3319,7 +3331,7 @@ from chat without exposing execution tools."
                     (list (make-llm-question-choice
                            :name 'action :choices choices
                            :instructions
-                           "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Prefer the NEXT SUGGESTED operation when appropriate, but you are free to choose any alternative when the observed UI requires exploration or recovery, or the purpose is already satisfied. Suggestions and planner advice are revisable; only original operations and assertions constrain completion. Discard incorrect input channels and intermediate-state guesses when the actual UI differs. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. Before a row-, heading-, or selection-dependent command, compare point-line-text with the requested target. Navigate when the cursor is on another item; do not activate the wrong row. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing. When an explicit command/key or original work-only goal is pending, complete it first; the original assertion is locked. Other planner advice is not a prerequisite. Complete it through real actions, not by skipping route guidance.")))
+                           "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Use the NEXT SUGGESTED operation ONLY when its actual binding, effect and current target agree with the observed UI. Descriptions are guesses, not proof of preconditions. Discard advice that claims buffer-cursor movement controls a different active UI selection. Before confirming a placement, selection or edit, inspect the actual preview/target and choose the active controls that change it. You may choose any alternative for exploration or recovery. Suggestions and planner advice are revisable; only original operations and assertions constrain completion. Discard incorrect input channels and intermediate-state guesses when the actual UI differs. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. Before a row-, heading-, or selection-dependent command, compare point-line-text with the requested target. Navigate when the cursor is on another item; do not activate the wrong row. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing. When an explicit command/key or original work-only goal is pending, complete it first; the original assertion is locked. Other planner advice is not a prerequisite. Complete it through real actions, not by skipping route guidance.")))
                    context))
                  (verdict (alist-get 'verdict answers))
                  (work (alist-get 'work answers))
