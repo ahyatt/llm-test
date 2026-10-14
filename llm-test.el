@@ -2920,7 +2920,7 @@ same native validation as catalog extensions; assertions remain immutable."
          (_schema (setf (plist-get actions :minItems) 0))
          (schema (list :type "object" :properties
                        (list :status '(:type "string"
-                                       :enum ["complete-prerequisite" "recover" "stop"])
+                                       :enum ["complete-prerequisite" "recover" "reconsider" "stop"])
                              :evidence '(:type "string") :actions actions)
                        :required ["status" "evidence" "actions"]
                        :additionalProperties :false))
@@ -2930,7 +2930,7 @@ same native validation as catalog extensions; assertions remain immutable."
                    (plist-get reference :docs)
                    (llm-test--decision-key-actions emacs-info) context)
            :context
-           "Review a free Emacs agent that proposes stopping. You have no execution tools. Use current visible UI and actual recorded actions. Return complete-prerequisite ONLY when the CURRENT pending observed prerequisite's requested work actually completed; cite concrete history/frame evidence. It acknowledges that prerequisite, never an original assertion. Native identity/event prerequisites cannot be bypassed. Return recover with useful normal user command/key/literal input alternatives when required work remains or the cursor/selection is wrong. Return stop when the proposed failure is supported, a deliberately false original check is correctly false after its operations, or no useful recovery exists. Do not edit text to make a deliberately false check pass. Never change assertions, reinterpret success criteria, evaluate Elisp or suggest eval/load commands. Actions are independent proposals, not execution. Preserve exact input and explicitly required methods. Completed prompts need not remain visible; recorded input/confirmation and the resulting UI can prove completion. Do not repeat already completed typing or mode toggles. Copy any needed runtime literal from the CURRENT frame. Use empty actions for complete-prerequisite or stop."
+           "Review a free Emacs agent that proposes stopping. You have no execution tools. Use current visible UI and actual recorded actions. Return complete-prerequisite ONLY when the CURRENT pending observed prerequisite's requested work actually completed; cite concrete history/frame evidence. It acknowledges that prerequisite, never an original assertion. Native identity/event prerequisites cannot be bypassed. Return reconsider with empty actions and concrete evidence when work appears completed but a proposed stop is unsupported: the decision model must judge the original assertion again; you do not pass it. A successful visible outcome is not a reason to return stop. Return recover with useful normal user command/key/literal input alternatives when required work remains or the cursor/selection is wrong. Return stop when the proposed failure is supported, a deliberately false original check is correctly false after its operations, or no useful recovery exists. Do not edit text to make a deliberately false check pass. Never change assertions, reinterpret success criteria, evaluate Elisp or suggest eval/load commands. Actions are independent proposals, not execution. Preserve exact input and explicitly required methods. Completed prompts need not remain visible; recorded input/confirmation and the resulting UI can prove completion. Do not repeat already completed typing or mode toggles. Copy any needed runtime literal from the CURRENT frame. Use empty actions for complete-prerequisite, reconsider or stop."
            :response-format schema :temperature 0 :max-tokens 2000))
          response failure finished
          (request
@@ -2952,7 +2952,7 @@ same native validation as catalog extensions; assertions remain immutable."
            (status (alist-get 'status object))
            (evidence (alist-get 'evidence object))
            (items (alist-get 'actions object)))
-      (unless (and (member status '("complete-prerequisite" "recover" "stop"))
+      (unless (and (member status '("complete-prerequisite" "recover" "reconsider" "stop"))
                    (stringp evidence) (< 0 (length evidence) 3001))
         (error "Invalid progress review"))
       (when (and (equal status "complete-prerequisite")
@@ -3457,6 +3457,7 @@ from chat without exposing execution tools."
                                               setup test check)))))))
                     (push (format "Progress review: %S" review) history)
                     (pcase (plist-get review :status)
+                      ('reconsider (setq choice 'reviewed))
                       ('complete-prerequisite
                        (if pending-requirement
                            (setq choice 'complete)

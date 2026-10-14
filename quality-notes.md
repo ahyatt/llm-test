@@ -329,3 +329,21 @@ with confirmation excluded. This is a generic input/selection precondition,
 not a hard-coded insertion path or EKG-private state. A regression proves a
 premature RET is replaced by typing and only then confirmation. Repeat both
 focused EKG scenarios twice; target 4/4, no false passes.
+
+A3c batch is retained but ineligible for quality/timing conclusions: one
+Emacs startup failed before a measurement. Its owned orphan daemon was stopped.
+The fixture seeded three tasks rapidly, while native ID generation documents
+approximately one per second; honor that API contract during fixture startup
+without overriding the generator. The exact failed startup cause was not
+recoverable, so this is not claimed as a confirmed diagnosis of that failure.
+
+## A3d: reconsider unsupported stops without passing assertions
+
+An evidence-only review may request reconsideration when the original work is
+complete and no further UI changes are needed. This proposes another judgment
+of the same immutable assertion; it neither passes it nor executes an action.
+Previously the review API had only recovery-with-actions, completion of pending
+work, or stop, leaving no valid response for a supported outcome with an
+uncertain terminal decision. Work acknowledgement stays scoped to the original
+source prefix and unchanged observation. Repeat the corrected complete EKG
+batch after fixture startup, with no model/provider changes.

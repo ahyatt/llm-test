@@ -32,7 +32,11 @@
 
 (when (= (string-to-number (getenv "LLM_TEST_QUALITY_INDEX")) 2)
   (let ((parent (llm-test-quality-ekg-create-task "Do my taxes")))
+    ;; Native ID generation documents about one creation per second.
+    ;; Honor that startup API contract instead of overriding the generator.
+    (sleep-for 1.1)
     (llm-test-quality-ekg-create-task "Gather receipts" parent)
+    (sleep-for 1.1)
     (llm-test-quality-ekg-create-task "Submit return" parent)))
 
 (add-hook 'kill-emacs-hook
