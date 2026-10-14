@@ -242,3 +242,14 @@ source IDs are rejected, while route warnings remain recoverable.
 Prediction: at least 8/10 in the repeated contract pilot, no false passes. This
 is a general temporal ordering rule, not a Fido-specific sequence or oracle
 feedback. Window focus is still measured separately afterward.
+
+## A1e: Boolean work decisions use the current original scope
+
+A1d exposed a false stop at an actually opened prompt: the work answer was
+0.67 but the gate required 0.8. A Boolean confidence is probability of true,
+not an action-ranking margin. Use the standard >0.5 decision boundary while
+retaining assertion confidence and native invocation evidence. Supply the
+original setup and test prefix through the current source-associated assertion
+directly to the work question; later operations must not influence readiness
+for an earlier check. This is general temporal scope, not provider- or
+fixture-specific scoring. Repeat the same pilot and preserve negative controls.

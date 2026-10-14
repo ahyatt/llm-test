@@ -1793,6 +1793,19 @@ Source-associated transient assertions do not wait for later named operations."
                          (<= (string-to-number (substring id 5)) limit)))
          (nth 2 requirement)))))
 
+(defun llm-test--original-work-scope (setup test check)
+  "Return original work text through the source-associated CHECK.
+Later operations cannot prevent judging an earlier requested observation."
+  (let* ((ids (seq-filter (lambda (id) (string-prefix-p "test-" id))
+                          (nth 5 check)))
+         (limit (and ids (apply #'max
+                                (mapcar (lambda (id)
+                                          (string-to-number (substring id 5))) ids)))))
+    (concat "Original setup:\n" setup "\nOriginal test through this assertion:\n"
+            (if limit
+                (mapconcat #'identity (seq-take (split-string test "\n") limit) "\n")
+              test))))
+
 (defun llm-test--plan-decision-actions
     (provider setup test &optional emacs-info original-test)
   "Ask PROVIDER once for actions covering SETUP and TEST.
@@ -3257,7 +3270,9 @@ from chat without exposing execution tools."
                        (make-llm-question-bool
                         :name 'work
                         :instructions
-                        "Have the ORIGINAL requested operations leading to the CURRENT assertion actually completed? Its cited original source defines the stopping point: later operations are not required before an earlier transient check. When no source metadata exists, use the current goal.  Identify the work from original setup/test, not guessed requirements or assertion truth. Use actual action events and observed effects. For a deliberately false assertion the requested transition must still happen before judging it. Initial text already satisfying an assertion does not prove its requested edit happened. Supplied startup facts require no repeated work. A goal that only checks prior work may use the recorded earlier evidence. Ignore incidental route choices and incorrect planner channels; equivalent native actions are allowed unless the original names a specific method."
+                        (concat
+                         (llm-test--original-work-scope setup test check) "\n\n"
+                         "Have the ORIGINAL requested operations leading to the CURRENT assertion actually completed? Its cited original source defines the stopping point: later operations are not required before an earlier transient check. When no source metadata exists, use the current goal.  Identify the work from original setup/test, not guessed requirements or assertion truth. Use actual action events and observed effects. For a deliberately false assertion the requested transition must still happen before judging it. Initial text already satisfying an assertion does not prove its requested edit happened. Supplied startup facts require no repeated work. A goal that only checks prior work may use the recorded earlier evidence. Ignore incidental route choices and incorrect planner channels; equivalent native actions are allowed unless the original names a specific method.")
                         :true-description
                         "Every originally requested operation for this goal has completed with actual evidence."
                         :false-description
@@ -3280,7 +3295,7 @@ from chat without exposing execution tools."
                  (work-ready
                   (or pending-requirement
                       (and (llm-decision-bool-p work)
-                           (>= (llm-decision-bool-confidence work) 0.8))))
+                           (> (llm-decision-bool-confidence work) 0.5))))
                  (answer
                   (if (and work-ready (llm-decision-choice-p verdict)
                            (assq (llm-decision-choice-choice verdict) verdict-choices)
