@@ -2093,6 +2093,20 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
 (defun llm-test--decision-act (emacs-info action)
   "Execute ACTION in EMACS-INFO and return its result."
   (pcase (car action)
+    ('focus-window
+     (unless (and (integerp (cadr action)) (>= (cadr action) 0)
+                  (stringp (nth 5 action)))
+       (error "Invalid visible window target"))
+     (llm-test--eval-in-emacs
+      emacs-info
+      (format
+       "(let ((window (nth %d (window-list nil 'no-minibuf))))
+          (unless (and (window-live-p window)
+                       (equal (buffer-name (window-buffer window)) %S))
+            (error \"Visible window target changed; observe again\"))
+          (select-window window)
+          (buffer-name (window-buffer window)))"
+       (cadr action) (nth 5 action))))
     ('key
      (llm-test--eval-in-emacs
       emacs-info
@@ -2933,6 +2947,15 @@ same native validation as catalog extensions; assertions remain immutable."
                           (alist-get 'number (alist-get 'selected-window frame))))
                  (append (alist-get 'windows frame) nil))))
     (pcase (car action)
+      ('focus-window
+       (and (not (or active reader (alist-get 'isearch-active frame)))
+            (not (equal (cadr action)
+                        (alist-get 'number (alist-get 'selected-window frame))))
+            (seq-some
+             (lambda (w)
+               (and (equal (cadr action) (alist-get 'number w))
+                    (equal (nth 5 action) (alist-get 'buffer w))))
+             (append (alist-get 'windows frame) nil))))
       ('minibuffer-input active)
       ('command (not (or active reader)))
       ('buffer-input
@@ -2948,6 +2971,10 @@ same native validation as catalog extensions; assertions remain immutable."
 (defun llm-test--free-action-label (action frame)
   "Describe ACTION's actual execution semantics in FRAME."
   (pcase (car action)
+    ('focus-window
+     (format "focus-window/Select visible window %d showing %S; current selection is %S. This changes focus, not buffer contents"
+             (cadr action) (nth 5 action)
+             (alist-get 'buffer (alist-get 'selected-window frame))))
     ((or 'buffer-input 'minibuffer-input)
      (format "%s/Type EXACT literal %S: %s"
              (car action) (cadr action) (nth 2 action)))
@@ -2975,6 +3002,10 @@ same native validation as catalog extensions; assertions remain immutable."
                         (t "buffer")))
          (actions
           (append (plist-get stage :actions) pool
+                  (cl-loop for w in (append (alist-get 'windows frame) nil)
+                           collect (list 'focus-window (alist-get 'number w)
+                                         "Select this visible window" nil
+                                         "window" (alist-get 'buffer w)))
                   (cl-loop for requirement in (plist-get stage :requirements)
                            when (memq (car requirement) '(command mode-enabled))
                            collect (list 'command (intern (cadr requirement))

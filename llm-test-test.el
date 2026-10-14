@@ -732,6 +732,39 @@ function concatenates them into a single string."
             (should-not (seq-some (lambda (b) (equal (cdr b) "org-todo")) bindings))))
       (llm-test--stop-emacs info))))
 
+(ert-deftest llm-test-visible-window-focus-is-contextual ()
+  "Focus choices name visible targets and disappear during prompt input."
+  (let ((frame '((selected-window (number . 0) (buffer . "body"))
+                 (windows . [((number . 0) (buffer . "body"))
+                             ((number . 1) (buffer . "*Menu*"))]))))
+    (cl-letf (((symbol-function 'llm-test--decision-key-actions)
+               (lambda (_) nil)))
+      (let ((catalog (llm-test--free-action-catalog nil nil nil frame)))
+        (should (= (length catalog) 1))
+        (should (equal (seq-take (car catalog) 2) '(focus-window 1)))
+        (should (string-match-p "\\*Menu\\*"
+                                (llm-test--free-action-label (car catalog) frame))))
+      (setf (alist-get 'minibuffer frame) '((active . t)))
+      (should-not (llm-test--free-action-catalog nil nil nil frame)))))
+
+(ert-deftest llm-test-focus-selects-only-the-observed-live-window ()
+  "Native focus changes selection and rejects a stale target after layout change."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (progn
+          (llm-test--eval-in-emacs
+           info "(progn (switch-to-buffer \"first\")
+                   (set-window-buffer (split-window-right)
+                                      (get-buffer-create \"second\")))")
+          (llm-test--decision-act
+           info '(focus-window 1 "Select second" nil "window" "second"))
+          (should (equal "\"second\"" (llm-test--eval-in-emacs
+                                      info "(buffer-name (window-buffer))")))
+          (llm-test--eval-in-emacs info "(delete-other-windows)")
+          (should-error (llm-test--decision-act
+                         info '(focus-window 1 "Stale" nil "window" "first"))))
+      (llm-test--stop-emacs info))))
+
 (ert-deftest llm-test-key-notation-canonicalizes-equivalent-events ()
   "Ordinary key names and C-m share RET; unrelated prefixes retain their meaning."
   (dolist (key '("Enter" "Return" "C-m" "RET"))

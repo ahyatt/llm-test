@@ -253,3 +253,16 @@ original setup and test prefix through the current source-associated assertion
 directly to the work question; later operations must not influence readiness
 for an earlier check. This is general temporal scope, not provider- or
 fixture-specific scoring. Repeat the same pilot and preserve negative controls.
+
+## A2: explicit visible-window focus
+
+Hypothesis: a choice that names a visible window and its displayed buffer
+allows the decision model to establish focus before invoking interface-specific
+commands. Candidates come only from the current exported frame, are unavailable
+during minibuffer/key-reader/search input, and revalidate the target buffer
+before selecting the window. No hidden buffers are opened or selected. This
+is the same kind of operation as clicking a visible window; native command
+validation and original-work/assertion judgments remain unchanged.
+A local regression checks real selection and rejection after layout changes.
+Prediction: both dynamic Buffer Menu attempts correct without scripted row
+selection or oracle feedback. Then freeze all thirteen workflows twice.
