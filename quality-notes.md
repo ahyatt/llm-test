@@ -453,3 +453,18 @@ and every action, input/status transition and judgment. Full frames remain in
 debug logs. A regression uses oversized snapshots and verifies event evidence
 survives. Prediction: complete EKG batches avoid context-limit errors without
 weakening checks or querying hidden application state.
+
+## A9: calibrate evidence and bind prompt acceptance to the actual field
+
+A7's first nine attempts included a wrong subtree edit, a query-replace reply
+mix-up, and a correct Fido outcome that stopped on a final check. The stricter
+0.8 boundary introduced false stops; a conservative score is not automatically
+better task reliability. Test a 0.7 boundary against the unchanged negative
+control and independent postconditions. Include the actual current prompt,
+literal input, cursor offset and matching candidate purpose directly in its
+acceptance question, so a later reply cannot veto the current field. Make the
+review instructions explicitly demand corrective native proposals for wrong
+placement/edit state, and avoid reviewing a ready assertion merely because
+its route was long. Prediction: recover prior core reliability and improve
+insertion with no false passes. This is a general policy calibration, not a
+fixture-specific key sequence or hidden-state predicate.

@@ -98,7 +98,7 @@ Planned actions are suggestions.  Native UI bindings are added dynamically."
   :type 'boolean
   :group 'llm-test)
 
-(defcustom llm-test-free-evidence-threshold 0.8
+(defcustom llm-test-free-evidence-threshold 0.7
   "Minimum Boolean evidence for free assertion verdicts and UI acceptance.
 Missing or ambiguous evidence permits further observation or recovery."
   :type 'number
@@ -2965,7 +2965,7 @@ same native validation as catalog extensions; assertions remain immutable."
                    (plist-get reference :docs)
                    (llm-test--decision-key-actions emacs-info) context)
            :context
-           "Review a free Emacs agent that proposes stopping. You have no execution tools. Use current visible UI and actual recorded actions. Return complete-prerequisite ONLY when the CURRENT pending observed prerequisite's requested work actually completed; cite concrete history/frame evidence. It acknowledges that prerequisite, never an original assertion. Native identity/event prerequisites cannot be bypassed. Return reconsider with empty actions and concrete evidence when work appears completed but a proposed stop is unsupported: the decision model must judge the original assertion again; you do not pass it. A successful visible outcome is not a reason to return stop. Return recover with useful normal user command/key/literal input alternatives when required work remains or the cursor/selection is wrong. Return stop when the proposed failure is supported, a deliberately false original check is correctly false after its operations, or no useful recovery exists. Do not edit text to make a deliberately false check pass. Never change assertions, reinterpret success criteria, evaluate Elisp or suggest eval/load commands. Actions are independent proposals, not execution. Preserve exact input and explicitly required methods. Completed prompts need not remain visible; recorded input/confirmation and the resulting UI can prove completion. Do not repeat already completed typing or mode toggles. Copy any needed runtime literal from the CURRENT frame. Use empty actions for complete-prerequisite, reconsider or stop."
+           "Review a free Emacs agent that proposes stopping. You have no execution tools. Use current visible UI and actual recorded actions. Return complete-prerequisite ONLY when the CURRENT pending observed prerequisite's requested work actually completed; cite concrete history/frame evidence. It acknowledges that prerequisite, never an original assertion. Native identity/event prerequisites cannot be bypassed. Return reconsider ONLY when original work is complete and no correction is needed, with empty actions and concrete evidence. An incorrect target, placement or edit requires recover with corrective native action proposals, never reconsider. When a proposed stop is unsupported: the decision model must judge the original assertion again; you do not pass it. A successful visible outcome is not a reason to return stop. Return recover with useful normal user command/key/literal input alternatives when required work remains or the cursor/selection is wrong. Return stop when the proposed failure is supported, a deliberately false original check is correctly false after its operations, or no useful recovery exists. Do not edit text to make a deliberately false check pass. Never change assertions, reinterpret success criteria, evaluate Elisp or suggest eval/load commands. Actions are independent proposals, not execution. Preserve exact input and explicitly required methods. Completed prompts need not remain visible; recorded input/confirmation and the resulting UI can prove completion. Do not repeat already completed typing or mode toggles. Copy any needed runtime literal from the CURRENT frame. Use empty actions for complete-prerequisite, reconsider or stop."
            :response-format schema :temperature 0 :max-tokens 2000))
          response failure finished
          (request
@@ -3429,8 +3429,20 @@ from chat without exposing execution tools."
                              :name 'confirmation
                              :instructions
                              (if (alist-get 'active (alist-get 'minibuffer frame))
-                                 "Is the CURRENT minibuffer reply appropriate for its CURRENT prompt and the original requested operation? Check the literal input before accepting. Judge this prompt only; later work need not be complete."
-                               "Is the CURRENT visible selection or placement appropriate for the original requested operation? Check its target, location and level before accepting. Acceptance can open a LATER title or data prompt: do not require that future input now. Judge this selection only; a suggested confirmation is not evidence that its preview is correct.")
+                                 (format "Is the reply %S appropriate for the CURRENT prompt %S? Current input cursor offset: %S. Suggested purposes of this exact literal are %S; these are advice, and must match the actual prompt. Judge this prompt only, not a later field or the entire operation. Later work need not be complete."
+                                         (alist-get 'input (alist-get 'minibuffer frame))
+                                         (alist-get 'prompt (alist-get 'minibuffer frame))
+                                         (alist-get 'point-index (alist-get 'minibuffer frame))
+                                         (mapcar (lambda (a) (nth 2 a))
+                                                 (seq-filter
+                                                  (lambda (a)
+                                                    (and (eq (car a) 'minibuffer-input)
+                                                         (equal (cadr a)
+                                                                (alist-get 'input
+                                                                           (alist-get 'minibuffer frame)))))
+                                                  catalog)))
+                               (format "Is the CURRENT visible selection or placement appropriate for this requested goal: %s? Check its target, location and level before accepting. Acceptance can open a LATER title or data prompt: do not require that future input now. Judge this selection only; a suggested confirmation is not evidence that its preview is correct."
+                                       (plist-get stage :goal)))
                              :true-description "The current preview/input is appropriate; it may be accepted."
                              :false-description "Adjust the current UI selection or input before accepting.")))
                     (when (and verdict-choices (not pending-requirement))
@@ -3553,6 +3565,7 @@ from chat without exposing execution tools."
               (setq choice 'extend))
             (when (and (or (memq choice '(stuck fail))
                            (and (> llm-test-free-review-after-actions 0)
+                                (not (memq choice '(complete verify fail)))
                                 (>= actions-since-progress
                                     llm-test-free-review-after-actions))
                            (and (eq choice 'extend)
