@@ -374,3 +374,13 @@ judgment and never advances a native contract. Original execution evidence and
 assertions remain unchanged. The bounded context retains all actions/judgments
 and compact input/status transitions; obsolete cursor snapshots cannot consume
 the model's context indefinitely.
+
+## A3f: accept the current UI phase, not a future prompt
+
+The compact history is correctly wired to the free loop. The A3e repetitions
+were variable: one batch was 2/4 (including a context-limit error), then an
+unchanged-code batch was 4/4. Keep both; this is not evidence of stability yet.
+For confirmation, judge the current minibuffer reply or selection separately.
+Accepting a selection may open a later title prompt, so missing future input
+must not veto a correct current placement. Prediction: a fresh focused batch
+passes 4/4 without a long placement loop. Assertions and oracles stay unchanged.

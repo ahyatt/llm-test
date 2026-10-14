@@ -3373,7 +3373,9 @@ from chat without exposing execution tools."
                       (list (make-llm-question-bool
                              :name 'confirmation
                              :instructions
-                             "Is the CURRENT visible selection, placement or prompt input ready to accept for the ORIGINAL requested operation? Check its actual target, placement, level or literal input before RET. This is a precondition for committing the current UI, not proof that all later work or assertions are complete. A suggested confirmation is not evidence that the preview is correct."
+                             (if (alist-get 'active (alist-get 'minibuffer frame))
+                                 "Is the CURRENT minibuffer reply appropriate for its CURRENT prompt and the original requested operation? Check the literal input before accepting. Judge this prompt only; later work need not be complete."
+                               "Is the CURRENT visible selection or placement appropriate for the original requested operation? Check its target, location and level before accepting. Acceptance can open a LATER title or data prompt: do not require that future input now. Judge this selection only; a suggested confirmation is not evidence that its preview is correct.")
                              :true-description "The current preview/input is appropriate; it may be accepted."
                              :false-description "Adjust the current UI selection or input before accepting.")))
                     (when (and verdict-choices (not pending-requirement))
