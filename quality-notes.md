@@ -425,3 +425,18 @@ A regression verifies repeated waits survive unchanged frames without repeating
 work. Prediction: ordinary operations recover their earlier latency, while
 asynchronous planning retains an explicit observation option. Frozen A5 runs
 remain unchanged and finish before comparison with the new policy.
+
+## A7: precise judgment scope and early bounded route review
+
+A6's first five core checks passed in 10-24 seconds, but a correct empty-view
+creation again stopped on 'no insertion placeholder remains'. Its Boolean
+support was 0.72 with contradiction 0.13 after earlier checks passed; historical
+previews and the larger goal can confuse a narrowly worded judgment. Include
+the exact assertion and authoritative source directly in each evidence question,
+keeping the conservative threshold unchanged. After twelve non-wait UI actions
+without completing a goal/assertion, allow the existing bounded tool-free
+review to propose native recovery before the whole budget is consumed. No new
+assertion or invocation bypass is permitted. Save action logs continuously,
+including deadline failures. Prediction: focused checks pass reliably and long
+hierarchy routes recover sooner. Confirm with a complete frozen suite and the
+real asynchronous integration, without changing either during execution.

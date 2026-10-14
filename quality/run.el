@@ -97,6 +97,13 @@
 
 (advice-add 'llm--log :after #'llm-test-quality-save-llm-log)
 
+(defun llm-test-quality-save-agent-log (&rest _)
+  "Keep execution traces even if the outer process hits its deadline."
+  (when-let* ((source llm-test--current-debug-file)
+              (target (getenv "LLM_TEST_QUALITY_AGENT_LOG")))
+    (when (file-exists-p source) (copy-file source target t))))
+(advice-add 'llm-test--log :after #'llm-test-quality-save-agent-log)
+
 (defun llm-test-quality-response-metadata (_provider response)
   "Log timing-relevant RESPONSE metadata without request headers."
   (llm-test--log "[Chat response metadata] %S"

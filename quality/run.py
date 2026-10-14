@@ -80,6 +80,7 @@ for repeat in range(1, args.repeats + 1):
                    LLM_TEST_QUALITY_SCENARIO=str(snapshot / "testscripts" / filename),
                    LLM_TEST_QUALITY_INDEX=str(index),
                    LLM_TEST_QUALITY_PROCESS=str(prefix) + ".process.json",
+                   LLM_TEST_QUALITY_AGENT_LOG=str(prefix) + ".agent.log",
                    LLM_TEST_QUALITY_INNER_LLM_LOG=str(prefix) + ".inner.llm.log",
                    LLM_TEST_QUALITY_LLM_LOG=str(prefix) + ".llm.log")
         if args.ekg_directory:
@@ -123,6 +124,9 @@ for repeat in range(1, args.repeats + 1):
             if source.exists():
                 source.replace(target)
                 record["agent_log"] = str(target.relative_to(ROOT))
+        agent_log = Path(str(prefix) + ".agent.log")
+        if agent_log.exists():
+            record["agent_log"] = str(agent_log.relative_to(ROOT))
         with open(out / "results.jsonl", "a") as stream:
             stream.write(json.dumps(record) + "\n")
         print(json.dumps(record), flush=True)

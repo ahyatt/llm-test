@@ -104,6 +104,12 @@ Missing or ambiguous evidence permits further observation or recovery."
   :type 'number
   :group 'llm-test)
 
+(defcustom llm-test-free-review-after-actions 12
+  "Review a free route after this many UI actions without goal/check progress.
+Observation waits do not count.  Reviews remain subject to their total budget."
+  :type 'natnum
+  :group 'llm-test)
+
 (defcustom llm-test-decision-max-extensions 2
   "Maximum requests to chat for missing decision actions during a test."
   :type 'natnum
@@ -3251,7 +3257,7 @@ from chat without exposing execution tools."
          (last-action nil) (input-seen nil) (command-sequence 0)
          (history nil) (executed nil) (seen nil) (last-observation nil)
          (last-state nil) (result nil) (last-input-state nil)
-         (work-proof nil)
+         (work-proof nil) (actions-since-progress 0)
          (print-escape-newlines t))
     (llm-test--eval-in-emacs
      emacs-info
@@ -3329,6 +3335,7 @@ from chat without exposing execution tools."
                                     (alist-get 'sequence event))) events)))
                       (setf (alist-get 'command-events frame) events))))
                 (cl-incf requirement-index)
+                (setq actions-since-progress 0)
                 (setq input-seen nil)))
              (pending-requirement (nth requirement-index requirements))
              (advance (and (not pending-requirement) (null checks)))
@@ -3377,7 +3384,7 @@ from chat without exposing execution tools."
               (push (format "Prerequisite goal complete: %s" (plist-get stage :goal)) history)
               (cl-incf stage-index)
               (setq check-index 0 completed-suggestions nil requirement-index 0
-                    input-seen nil last-action nil)
+                    input-seen nil last-action nil actions-since-progress 0)
               (when (= stage-index (length stages))
                 (setq result
                       (make-llm-test-result
@@ -3433,13 +3440,15 @@ from chat without exposing execution tools."
                        (make-llm-question-bool
                         :name 'supported
                         :instructions
-                        "Is the CURRENT original assertion supported by direct visible evidence? Judge assertion truth only, not action readiness or future goals. Use the CURRENT frame for final postconditions after their operations; use the appropriate recorded phase for a cited earlier transient check. Missing evidence is not support."
+                        (format "Is this assertion supported by direct visible evidence: %s? Its authoritative source is: %s. Judge this fact only, not action readiness, the entire goal or future goals. Use the CURRENT frame for final postconditions after their operations; old prompts or previews in history do not describe the current UI. Use the appropriate recorded phase for a cited earlier transient check. Missing evidence is not support."
+                                (cadr check) assertion-source)
                         :true-description "Direct UI evidence supports the original assertion."
                         :false-description "The assertion is false or its evidence is missing.")
                        (make-llm-question-bool
                         :name 'contradicted
                         :instructions
-                        "Does direct visible evidence CONTRADICT the CURRENT original assertion? Judge assertion truth only, not missing operations or future goals. An absent observation or unfinished operation is not a contradiction. Respect the original assertion's temporal phase."
+                        (format "Does direct visible evidence CONTRADICT this assertion: %s? Its authoritative source is: %s. Judge this fact only, not missing operations, the entire goal or future goals. An absent observation or unfinished operation is not a contradiction. Old prompts/previews do not describe the current UI. Respect the assertion's original temporal phase."
+                                (cadr check) assertion-source)
                         :true-description "Direct UI evidence contradicts the assertion."
                         :false-description "There is no direct visible contradiction.")))
                     (when verdict-choices
@@ -3533,6 +3542,9 @@ from chat without exposing execution tools."
                                                           (< confidence minimum))
               (setq choice 'extend))
             (when (and (or (memq choice '(stuck fail))
+                           (and (> llm-test-free-review-after-actions 0)
+                                (>= actions-since-progress
+                                    llm-test-free-review-after-actions))
                            (and (eq choice 'extend)
                                 (>= extensions llm-test-decision-max-extensions)))
                        (< reviews llm-test-decision-max-reviews))
@@ -3540,7 +3552,8 @@ from chat without exposing execution tools."
               (condition-case err
                   (let ((review (llm-test--review-decision-progress
                                  (llm-test--planner-provider) emacs-info
-                                 (format "%s\nProposed stop: %s" context choice)
+                                 (format "%s\nProposed next decision: %s\nUI actions since last goal/check progress: %d. Review whether this route still advances the original work; propose native recovery when it repeats or changes the wrong target."
+                                         context choice actions-since-progress)
                                  (or pending-requirement
                                      (when (not work-ready)
                                        (list 'observed
@@ -3564,7 +3577,8 @@ from chat without exposing execution tools."
               ('complete
                (push (format "Prerequisite %d observed: %S"
                              (1+ requirement-index) pending-requirement) history)
-               (cl-incf requirement-index))
+               (cl-incf requirement-index)
+               (setq actions-since-progress 0))
               ('skip
                (push next-suggestion-index completed-suggestions)
                (push (format "Skipped route suggestion: %S" next-suggestion) history))
@@ -3590,6 +3604,7 @@ from chat without exposing execution tools."
                (push (format "Verify %S: confidence %s" (cadr check) confidence)
                      history)
                (cl-incf check-index)
+               (setq actions-since-progress 0)
                (when (= check-index (length checks))
                  (cl-incf stage-index)
                  (setq check-index 0 completed-suggestions nil
@@ -3620,6 +3635,8 @@ from chat without exposing execution tools."
                                   (memq (car action) '(buffer-input minibuffer-input)))
                          (setq input-seen t))
                        (push (seq-take action 2) executed)
+                       (unless (eq (car action) 'wait)
+                         (cl-incf actions-since-progress))
                        (push (format "Action %S at selected UI %S => %s"
                                      action (alist-get 'selected-window frame) outcome)
                              history)
