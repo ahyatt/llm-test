@@ -427,6 +427,18 @@ function concatenates them into a single string."
                                   "\"context\":\"buffer\"}],\"checks\":[\"Text visible\"]}]}")))))
       (should (llm-test--plan-decision-actions nil "Enable text-mode." "Check text")))))
 
+(ert-deftest llm-test-assertion-sources-retain-temporal-boundaries ()
+  "A later explicit confirmation cannot lock an earlier prompt assertion."
+  (let* ((plan (llm-test--parse-action-plan
+                "{\"instructions\":\"Inspect phases\",\"stages\":[{\"goal\":\"Switch\",\"requirements\":[],\"actions\":[],\"checks\":[{\"text\":\"Prompt appeared\",\"source\":[\"test-2\"]},{\"text\":\"Prompt closed\",\"source\":[\"test-4\"]}]}]}"))
+         (checks (plist-get (car (plist-get plan :stages)) :actions))
+         (opening '(key "C-x b" ("test-1")))
+         (confirmation '(key "RET" ("test-3"))))
+    (should (equal (nth 5 (car checks)) '("test-2")))
+    (should (llm-test--operation-before-check-p opening (car checks)))
+    (should-not (llm-test--operation-before-check-p confirmation (car checks)))
+    (should (llm-test--operation-before-check-p confirmation (cadr checks)))))
+
 (ert-deftest llm-test-advice-does-not-lock-an-original-assertion ()
   "A wrong generated input channel cannot block an already satisfied test."
   (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) nil))

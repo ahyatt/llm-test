@@ -224,3 +224,21 @@ to completion, prompts, search and asynchronous UI, without fixture-specific
 instructions. Original work and actual named operations still gate judgments.
 Repeat the same ten-attempt pilot; target at least 8/10, no false passes. Window
 focus remains deferred until this variant has been measured independently.
+
+A1b (`c2abf03`) and A1c (`297a360`) are retained failures. Both corrected the
+negative controls without false passes, but verbal temporal instructions alone
+did not fix the generated Fido grouping. Their final buffer selections were
+correct while early-prompt paraphrases were judged at the wrong point.
+
+## A1d: source-associated assertions define the operation boundary
+
+Hypothesis: every planned assertion cites its original line IDs, and the
+controller displays those words directly. An earlier assertion waits only for
+source-named operations before that assertion, so a later RET cannot lock an
+earlier active-minibuffer check. Original work readiness also refers to this
+source boundary. Original assertions and explicit operation evidence remain
+mandatory; generated channels and states remain advisory. Unknown assertion
+source IDs are rejected, while route warnings remain recoverable.
+Prediction: at least 8/10 in the repeated contract pilot, no false passes. This
+is a general temporal ordering rule, not a Fido-specific sequence or oracle
+feedback. Window focus is still measured separately afterward.

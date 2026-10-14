@@ -1654,6 +1654,11 @@ An ambiguous audit still requires checks during execution."
 (defconst llm-test--free-planning-instructions
   "Plan ordered outcome goals with replaceable user-action suggestions.
 Return instructions and stages with goal, actions, checks and requirements.
+Every check is an object with text and source (an array of original source-line
+IDs). Cite the actual original assertion lines, including temporal clauses;
+never cite a later operation to justify an earlier check. Preserve their order.
+The controller shows those original words and does not defer an earlier
+assertion until later named operations have happened.
 The original setup and test are authoritative. Preserve every explicit action,
 ordering dependency, literal constraint and assertion, including false assertions.
 Checks contain only originally requested assertions. Do not add checks for
@@ -1773,6 +1778,21 @@ Generated input channels and intermediate states are always advisory."
                   (regexp-quote (cadr requirement))
                   "\\(?:\\'\\|[^[:alnum:]-]\\)") source))))
 
+(defun llm-test--operation-before-check-p (requirement check)
+  "Whether REQUIREMENT precedes CHECK in the original specification.
+Source-associated transient assertions do not wait for later named operations."
+  (let* ((test-lines (seq-filter (lambda (id) (string-prefix-p "test-" id))
+                                 (nth 5 check)))
+         (limit (and test-lines
+                     (apply #'max (mapcar
+                                   (lambda (id) (string-to-number (substring id 5)))
+                                   test-lines)))))
+    (or (not limit)
+        (seq-every-p
+         (lambda (id) (or (string-prefix-p "setup-" id)
+                         (<= (string-to-number (substring id 5)) limit)))
+         (nth 2 requirement)))))
+
 (defun llm-test--plan-decision-actions
     (provider setup test &optional emacs-info original-test)
   "Ask PROVIDER once for actions covering SETUP and TEST.
@@ -1818,8 +1838,18 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                         (plist-get (plist-get stage :properties) :requirements)
                         :items) :properties) :source) :items)
                     (list :type "string" :enum (vconcat (mapcar #'car sources))))
-              (setf (plist-get (plist-get (plist-get stage :properties) :checks)
-                               :minItems) 0)
+              (setf (plist-get (plist-get stage :properties) :checks)
+                    (list :type "array" :minItems 0 :maxItems 12
+                          :items
+                          (list :type "object" :properties
+                                (list :text '(:type "string")
+                                      :source
+                                      (list :type "array" :minItems 1 :maxItems 12
+                                            :items
+                                            (list :type "string" :enum
+                                                  (vconcat (mapcar #'car sources)))))
+                                :required ["text" "source"]
+                                :additionalProperties :false)))
               (setf (plist-get stage :required)
                     ["goal" "actions" "checks" "requirements"]))))
          (prompt
@@ -1998,6 +2028,11 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                               (plist-get stage :actions))))))
       (when llm-test-free-decision-actions
         (dolist (stage (plist-get plan :stages))
+          (dolist (action (plist-get stage :actions))
+            (when (and (eq (car action) 'verify) (nth 5 action)
+                       (seq-some (lambda (id) (not (assoc id sources)))
+                                 (nth 5 action)))
+              (error "Assertion cites an unknown original source line")))
           (dolist (requirement (plist-get stage :requirements))
             (when-let* ((problem (llm-test--prerequisite-source-error
                                  requirement setup (or original-test test)
@@ -2369,12 +2404,18 @@ Return a test result on a confident verdict, or nil to use chat."
              (items
               (append items
                       (mapcar (lambda (check)
-                                (unless (and (stringp check)
-                                             (< 0 (length check) 1001))
-                                  (error "Invalid milestone check"))
-                                `((kind . "verify") (value . ,check)
-                                  (description . "Milestone assertion")
-                                  (optional . nil))) checks)))
+                                (let ((text (if (stringp check) check
+                                              (alist-get "text" check nil nil #'string=)))
+                                      (source (and (listp check)
+                                                   (alist-get "source" check nil nil #'string=))))
+                                  (unless (and (stringp text) (< 0 (length text) 1001)
+                                               (or (stringp check)
+                                                   (and (listp source) source
+                                                        (seq-every-p #'stringp source))))
+                                    (error "Invalid milestone check"))
+                                  `((kind . "verify") (value . ,text)
+                                    (description . "Milestone assertion")
+                                    (optional . nil) (check-source . ,source)))) checks)))
              ;; The required goal is itself a milestone postcondition.
              (items (if (or (assoc "requirements" stage #'string=)
                             (seq-some
@@ -2404,7 +2445,9 @@ Return a test result on a confident verdict, or nil to use chat."
                      (error "Action optional must be a boolean"))
                    (unless (member context '(nil "buffer" "minibuffer" "key-prompt"))
                      (error "Invalid action context: %S" context))
-                   (append action (list optional context))))
+                   (append action (list optional context)
+                           (when (alist-get "check-source" item nil nil #'string=)
+                             (list (alist-get "check-source" item nil nil #'string=))))))
                actions items))
         (let ((requirements (assoc "requirements" stage #'string=)))
           (when requirements
@@ -3098,9 +3141,15 @@ from chat without exposing execution tools."
              (checks (seq-filter (lambda (a) (eq (car a) 'verify))
                                  (plist-get stage :actions)))
              (check (nth check-index checks))
+             (assertion-source
+              (mapconcat
+               (lambda (id)
+                 (or (cdr (assoc id (llm-test--spec-source-lines setup test))) ""))
+               (nth 5 check) "\n"))
              (mandatory
               (seq-filter (lambda (r)
-                            (llm-test--mandatory-operation-p r setup test))
+                            (and (llm-test--mandatory-operation-p r setup test)
+                                 (llm-test--operation-before-check-p r check)))
                           (plist-get stage :requirements)))
              (advice (seq-difference (plist-get stage :requirements) mandatory
                                      #'equal))
@@ -3189,7 +3238,7 @@ from chat without exposing execution tools."
                           (1+ stage-index) observation) history))
           (setq last-observation observation last-state state last-action nil)
           (let* ((context
-                  (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations with ACTUAL execution counts (alternatives, not a fixed script):\n%s\nPast EXECUTED actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nExplicit operations and work-only goal evidence: %S\nPlanner advice (revisable, never a completion checklist): %S\nCompleted prerequisites: %d/%d\nCURRENT pending prerequisite: %S\nCURRENT assertion%s: %s\nNEXT SUGGESTED operation (guidance, not a restriction): %S\nCURRENT frame:\n%s"
+                  (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations with ACTUAL execution counts (alternatives, not a fixed script):\n%s\nPast EXECUTED actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nExplicit operations and work-only goal evidence: %S\nPlanner advice (revisable, never a completion checklist): %S\nCompleted prerequisites: %d/%d\nCURRENT pending prerequisite: %S\nCURRENT assertion%s: %s\nAuthoritative original source for this assertion:\n%s\nNEXT SUGGESTED operation (guidance, not a restriction): %S\nCURRENT frame:\n%s"
                           llm-test--decision-observation-guide setup test
                           (plist-get plan :instructions)
                           (llm-test--free-operation-ledger
@@ -3198,7 +3247,7 @@ from chat without exposing execution tools."
                           (1+ stage-index) (length stages) (plist-get stage :goal)
                           requirements advice requirement-index (length requirements) pending-requirement
                           (if pending-requirement " (LOCKED until prerequisites complete)" "")
-                          (cadr check) next-suggestion state))
+                          (cadr check) assertion-source next-suggestion state))
                  (answers
                   (llm-decide
                    provider
@@ -3208,7 +3257,7 @@ from chat without exposing execution tools."
                        (make-llm-question-bool
                         :name 'work
                         :instructions
-                        "Have the ORIGINAL requested operations for this CURRENT goal actually completed? Identify the work from original setup/test, not guessed requirements or assertion truth. Use actual action events and observed effects. For a deliberately false assertion the requested transition must still happen before judging it. Initial text already satisfying an assertion does not prove its requested edit happened. Supplied startup facts require no repeated work. A goal that only checks prior work may use the recorded earlier evidence. Ignore incidental route choices and incorrect planner channels; equivalent native actions are allowed unless the original names a specific method."
+                        "Have the ORIGINAL requested operations leading to the CURRENT assertion actually completed? Its cited original source defines the stopping point: later operations are not required before an earlier transient check. When no source metadata exists, use the current goal.  Identify the work from original setup/test, not guessed requirements or assertion truth. Use actual action events and observed effects. For a deliberately false assertion the requested transition must still happen before judging it. Initial text already satisfying an assertion does not prove its requested edit happened. Supplied startup facts require no repeated work. A goal that only checks prior work may use the recorded earlier evidence. Ignore incidental route choices and incorrect planner channels; equivalent native actions are allowed unless the original names a specific method."
                         :true-description
                         "Every originally requested operation for this goal has completed with actual evidence."
                         :false-description
