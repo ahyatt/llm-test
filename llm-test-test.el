@@ -426,6 +426,40 @@ function concatenates them into a single string."
                                   "\"context\":\"buffer\"}],\"checks\":[\"Text visible\"]}]}")))))
       (should (llm-test--plan-decision-actions nil "Enable text-mode." "Check text")))))
 
+(ert-deftest llm-test-advice-does-not-lock-an-original-assertion ()
+  "A wrong generated input channel cannot block an already satisfied test."
+  (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) nil))
+            ((symbol-function 'llm-test--decision-frame)
+             (lambda (_) "{\"selected-window\":{\"buffer\":\"work\"}}"))
+            ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+            ((symbol-function 'llm-decide)
+             (lambda (_ questions context)
+               (should (= (length questions) 2))
+               (should (string-match-p "Planner advice (revisable" context))
+               (should-not (string-match-p "assertion (LOCKED" context))
+               (list (cons 'verdict (make-llm-decision-choice
+                                    :choice 'verify :confidence 0.99))))))
+    (should (llm-test-result-passed-p
+             (llm-test--run-free-decision-test
+              nil nil "The work buffer is already selected." "Check work is selected."
+              '(:instructions "Inspect"
+                :stages ((:goal "Selected"
+                          :requirements ((buffer-input "guessed" ("test-1")))
+                          :actions ((verify "Work selected" "Check" nil))))))))))
+
+(ert-deftest llm-test-explicit-operations-and-derived-routes-differ ()
+  "Only source-named invocations have hard evidence contracts."
+  (let ((text "Use C-x b. Run list-buffers. Enter the observed token and confirm."))
+    (should (llm-test--mandatory-operation-p
+             '(key "C-x b" ("test-1")) "" text))
+    (should (llm-test--mandatory-operation-p
+             '(command "list-buffers" ("test-1")) "" text))
+    (dolist (r '((key "RET" ("test-1"))
+                 (command "switch-to-buffer" ("test-1"))
+                 (buffer-input "token" ("test-1"))
+                 (selected-buffer "*Buffer List*" ("test-1"))))
+      (should-not (llm-test--mandatory-operation-p r "" text)))))
+
 (ert-deftest llm-test-free-prerequisites-lock-assertions-and-survive-skip ()
   "A premature model verdict cannot bypass evidence, even after a route skip."
   (let ((calls 0) (selected nil))
@@ -457,11 +491,11 @@ function concatenates them into a single string."
                               :confidence 0.95))))))
       (should (llm-test-result-passed-p
                (llm-test--run-free-decision-test
-                nil nil "" ""
+                nil nil "" "Press C-x b. Check work selected."
                 '(:instructions "Select work"
                   :stages ((:goal "Selected"
-                            :requirements ((selected-buffer "work"))
-                            :actions ((command switch-to-buffer "Select" nil "buffer")
+                            :requirements ((key "C-x b" ("test-1")))
+                            :actions ((key "C-x b" "Select" nil "buffer")
                                       (verify "Work selected" "Check" nil))))))))
       (should selected)
       (should (= calls 3)))))

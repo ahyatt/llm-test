@@ -1628,7 +1628,7 @@ An ambiguous audit still requires checks during execution."
              :name 'behavior
              :instructions
              (if llm-test-free-decision-actions
-                 "Do mandatory command contracts actually implement the cited requested native operation, rather than an arbitrary route helper? Are mandatory prerequisite contracts compatible with native behavior? Routes are optional suggestions, not scripts: an absent conditional prompt or unsuitable suggested route can be skipped or replaced. Reject only a required operation/input contract that forces invalid behavior, not one recoverable route suggestion."
+                 "Are the original requested operations compatible with native behavior? Requirements and routes are replaceable suggestions except explicitly source-named command/key invocations. Do not reject recoverable guidance because a guessed prompt, input channel or intermediate state may differ; reject a contradiction of the original specification or an unsafe operation."
                "Do the planned commands, prompt replies, and input formats agree with the native command help? Inspect delimiters, ordinary versus prefix-argument behavior, and conditional prompts.")
              :true-description "The procedure uses documented command effects and valid input formats"
              :false-description "A concrete operation or input format contradicts native help"))
@@ -1652,141 +1652,56 @@ An ambiguous audit still requires checks during execution."
     (when problems (mapconcat #'identity problems "; "))))
 
 (defconst llm-test--free-planning-instructions
-  "Design an Emacs test as ordered GOALS, with suggested user operations and
-faithful checks. The decision model chooses its route from those suggestions
-and native UI bindings; it can explore help, recover from mistakes, and
-request additional actions or literal input from chat after observing the UI.
-Return JSON instructions and stages. Each stage has goal, actions, checks,
-and requirements. Requirements are an ORDERED backbone of actual prerequisites,
-not keystrokes. The controller does not offer assertion Verify or Fail until
-all requirements have completion evidence. Routes remain suggestions.
+  "Plan ordered outcome goals with replaceable user-action suggestions.
+Return instructions and stages with goal, actions, checks and requirements.
+The original setup and test are authoritative. Preserve every explicit action,
+ordering dependency, literal constraint and assertion, including false assertions.
+Checks contain only originally requested assertions. Do not add checks for
+anticipated prompts, navigation, decoration or invented intermediate states.
+Keep explicitly checked intermediate outcomes before subsequent mutations.
+A setup or work-only goal has checks=[]; its original requested work still
+needs actual completion evidence before proceeding.
 
-For each explicitly required operation leading to the checks, add a requirement
-with kind, value and source. Source is an array of IDs of the ORIGINAL source
-lines that require this work, chosen from the supplied enum. Cite the relevant
-lines, never native help or your own route. The source links must justify the
-requirement, not merely mention an unrelated object.
-Key contracts are ONLY for bindings explicitly named in their cited source
-lines. Command contracts may translate a requested native operation into its
-actual interactive entry point using native help; preserve explicitly named
-commands and never make an arbitrary route helper mandatory. If the test describes a native operation without naming its function,
-use observed evidence that the requested operation was performed; put your
-chosen function and keys in the route suggestions. For example 'mark it DONE
-with the ordinary Org TODO command' requires the native TODO operation, not
-any particular key. 'Use the Buffer Menu interface' requires selection through
-that interface, not buffer-menu-open, refreshing with g, searching or RET.
-Selected-buffer and mode-enabled may identify inferred native UI states needed
-for the cited work; use their actual native names, not display labels. For
-runtime-unknown names described by a prefix and suffix, use separate
-selected-buffer-prefix and selected-buffer-suffix requirements. Never put a
-placeholder, variable name or glob pattern in selected-buffer. Exact identity
-contracts need a name known from the original specification or native help.
-For other unknown native UI identities use observed evidence. Do not invent exact input
-contracts for unspecified prose. Kinds: selected-buffer (an exact name known from the specification/native help),
-selected-buffer-prefix and selected-buffer-suffix (literal patterns stated in
-the source), all observed selected with no active minibuffer, mode-enabled (exact mode name in the frame), command
-(interactive name, actual invocation), key (exact explicitly requested binding),
-buffer-input or minibuffer-input (exact required literal), observed (a positive
-observable result when those precise evidence types cannot express it).
-Mode values are native symbols such as visual-line-mode, never display labels
-such as Visual Line. Keys must be one actual native binding, spelled exactly
-like the native reference, not spaced modifier fragments.
-Use observed for required native editing operations whose function is unnamed,
-and selected-buffer for each
-buffer the setup requires visiting/creating. Include mode-enabled for required
-mode configuration. Do not represent entire compound setup as one observed fact.
-For example creating three named buffers then enabling a mode requires three
-selected-buffer requirements followed by command for that mode and mode-enabled.
-Only use observed for necessary positive prerequisite outcomes, never to repeat
-or replace an original assertion. Deliberately false assertions remain checks;
-their requirements describe performing the operation, not making the check true.
-Do not add requirements for guessed prompts, incidental highlights or navigation.
-Do not require unknown runtime literals; use command and observed outcome instead.
-Explicitly requested keys and literal inputs must retain their exact values.
-Do not add runtime requirements for already supplied startup facts.
-Requirements are acknowledged in order from new execution/frame evidence;
-previous commands are not retroactively credited to a later requirement.
-Each stage allows at most twelve requirements; an empty list is appropriate
-only when no runtime operation is needed before its assertions.
+Requirements are planner advice, not additional assertions or a fixed route.
+Each has kind, value and source, citing the supplied original line IDs.
+Only command/key identities explicitly named in the cited original source can
+become hard invocation contracts. Do not invent mandatory keys to implement
+ordinary-language operations. All other requirements describe provisional
+navigation, input or UI expectations; they may be discarded or revised when
+actual behavior differs. A wrong predicted prompt, channel or buffer identity
+must not block a correct interaction. Original operations and checks cannot be
+relaxed by changing this guidance. Supplied startup facts need no repeated work.
+Kinds are selected-buffer, selected-buffer-prefix, selected-buffer-suffix,
+mode-enabled, command, key, buffer-input, minibuffer-input and observed.
+Use native symbols for modes and commands, exact literal values for input, and
+observed for runtime values not yet known. Never invent a placeholder literal.
+Source attribution documents your interpretation; it does not make guesses true.
 
-Use a few broad milestones based on the actual setup and assertions in the
-test, not a milestone for every anticipated prompt. Do not invent transient
-decoration, highlight, exact prompt wording, or arithmetic checks. Preserve
-every requested assertion, including deliberately false assertions. Where the
-test explicitly checks an intermediate result, retain that goal before
-subsequent work. Otherwise let the decision model complete the entire
-interaction and judge the requested outcome. Instructions must preserve every
-explicitly requested action and then/before/after dependency. A goal being
-visibly true is insufficient if its requested actions have not happened.
+Each suggested action has kind, value, description, optional and context.
+Kinds: command (interactive name, no arguments), key (one native kbd binding),
+input (exact literal; context buffer or minibuffer), request-input (declare a
+value discoverable only at runtime; never types text). Context is buffer,
+minibuffer or key-prompt. Prompt replies and confirmations are conditional.
+Supply separate input and confirmation choices for commands that prompt.
+Use native help for actual effects and input formats. Describe purpose so the
+decision model can substitute equivalent actions, inspect help, cancel and recover.
+Keep explicit requested bindings exact. Never generate evaluation or file-loading
+commands, Elisp or numeric prefixes invented for navigation.
 
-Do not create milestones for anticipated prompt opening, match highlights,
-line positioning, or other intermediate route details unless the original test
-explicitly asks to verify them. Put the entire interaction leading to a requested
-outcome in that goal. For example, typing text, navigating, replacing, and
-answering prompts belong together when the test only verifies the final text.
-Do not add goals to visit or inspect objects the setup states already exist.
-Those are supplied preconditions, not additional requested runtime work.
-Keep each editing goal focused on one target and one meaningful change. Split
-when the target changes: moving one item and editing another are different goals,
-not one ambiguous compound goal. This does not mean one goal per keystroke or
-prompt. Navigation, prompt replies, and recovery remain freely chosen within
-the focused goal.
-The setup goal must include evidence that all requested setup operations happened,
-not merely a current buffer or mode that can be reached while skipping them.
+Use a few focused goals for meaningful operations on particular targets.
+Navigation and prompt replies belong to their outcome goal, not separate guessed
+milestones. Split goals when the editing target changes. Type only requested
+hard newlines and indentation. M-< moves to beginning-of-buffer, M-> to the end;
+C-n/C-p move one line. RET confirms, TAB completes, C-g cancels. Keys may be
+remapped by the active UI. Check selected-window focus and actual cursor target
+before editing. A visible interface in another window is not selected.
 
-Emacs navigation: M-< is beginning-of-buffer; M-> is end-of-buffer. C-n and C-p
-move one line; C-a and C-e move within a line. A known logical line can use
-goto-line with a numeric minibuffer reply. RET confirms, TAB completes, C-g
-aborts. Use Emacs kbd spelling RET, not Enter. Never invent numeric prefixes as
-navigation: M-0 is a digit argument, not beginning-of-buffer.
-
-Actions are useful alternatives, not mandatory scripts. Include ordinary
-routes and the literal strings needed for them. Keep prerequisites before
-dependent suggestions: positioning before searching or editing; setup before
-its use. The model may substitute equivalent user operations and choose native
-alternatives while retaining explicit requirements. Each action has kind,
-value, description, optional and context. Kinds command (interactive command
-name without arguments), key (one native Emacs kbd binding), and input
-(literal text with no implicit RET; context chooses its buffer/minibuffer channel). Context is buffer,
-minibuffer, or key-prompt. Describe purpose and applicability. Minibuffer
-input and confirmations are context=minibuffer; single-key confirmation
-responses are context=key-prompt. Commands and ordinary buffer typing use
-context=buffer. Input for names, arguments or other minibuffer replies uses
-kind=input with context=minibuffer; there are not separate input kind names. The optional flag is a suggestion, not an execution gate in
-this free agent.
-
-For text only known after a UI opens, use kind=request-input, value describing
-the needed visible information, and its input context. This is a declaration,
-not typing. Do not emit empty placeholders or invent unknown input. Runtime
-chat can supply that value once the frame shows it. Prompt-opening commands
-and RET still need separate choices. New buffer creation requires switch-to-
-buffer, the name, and RET. Navigation can be repeated by the decision model;
-do not enumerate every repeated key unnecessarily.
-
-Copy literal text faithfully, adding only requested hard newlines.
-Presentation indentation is not literal unless explicitly requested. Use
-native help for actual command effects, bindings and prompt formats. Do not
-invent prefixes or arguments. Use the exact keys when explicitly requested.
-Never include Elisp, evaluation commands, or file loading.
-
-Checks contain ONLY assertions explicitly requested in the original test,
-one fact each. Setup and prerequisite-only goals have checks=[] and advance
-from requirements; never invent an assertion for their anticipated UI.
-Requirements describe original requested work, not details of your suggested
-route: a guessed search string, prompt reply, or navigation key is not required
-unless the test explicitly requests it. For navigation to a named item use
-observed cursor/selection outcome; do not require your preferred keystroke.
-For arbitrary text satisfying a property (such as a long sentence), do not
-invent an exact literal requirement: use its positive observed input outcome.
-For dynamically discovered names use observed outcomes, not guessed exact
-selected-buffer names. Supplied startup facts need no runtime requirements.
-Do not repeat an original check as an observed prerequisite that must be true
-before the test can judge it, especially deliberately false checks. Use visible frame evidence and recorded intermediate
-observations. Fully visible bounds plus untransformed display permit checks of
-hard newlines and visual wrapping. Do not add navigation merely to prove
-already visible text. Keep assertions faithful even when they must fail. Limit
-the plan to 12 goals and 60 suggested operations and checks in total."
-  "Planning guidance for goals whose routes remain open to exploration.")
+The decision model receives original instructions, actual action events, current
+frames and recorded observations. It can request new literal input or action
+choices from tool-free chat. It must judge only original assertions after their
+requested operations happened. A deliberately false assertion stays false;
+never modify the task to make it pass. Limit the plan to 12 goals and 60 actions."
+  "Planning guidance for adaptive routes with immutable original assertions.")
 
 (defun llm-test--spec-source-lines (setup test)
   "Return stable source IDs paired with nonempty lines of SETUP and TEST."
@@ -1836,6 +1751,21 @@ NATIVE-HELP can establish exact names of native UI buffers."
                             "\\(?:\\'\\|[^[:alnum:]-]\\)") source)) names)))
       (format "Prerequisite %S is a chosen route, not an identifier named in its source. Use observed evidence of the requested work and keep routes optional."
               requirement)))))
+
+(defun llm-test--mandatory-operation-p (requirement setup test)
+  "Whether REQUIREMENT names a command/key explicitly in its original source.
+Generated input channels and intermediate states are always advisory."
+  (and (memq (car requirement) '(command key))
+       (not (llm-test--prerequisite-source-error requirement setup test))
+       (let* ((lines (llm-test--spec-source-lines setup test))
+              (source (mapconcat
+                       (lambda (id) (or (cdr (assoc id lines)) ""))
+                       (nth 2 requirement) " "))
+              (case-fold-search nil))
+         (string-match-p
+          (concat "\\(?:\\`\\|[^[:alnum:]-]\\)"
+                  (regexp-quote (cadr requirement))
+                  "\\(?:\\'\\|[^[:alnum:]-]\\)") source))))
 
 (defun llm-test--plan-decision-actions
     (provider setup test &optional emacs-info original-test)
@@ -2066,7 +1996,7 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
             (when-let* ((problem (llm-test--prerequisite-source-error
                                  requirement setup (or original-test test)
                                  (plist-get reference :docs))))
-              (error "%s" problem))
+              (llm-test--log "[Advisory source warning] %s" problem))
             (pcase (car requirement)
               ((or 'command 'mode-enabled)
                (unless (or (not reference)
@@ -2986,13 +2916,13 @@ same native validation as catalog extensions; assertions remain immutable."
                   (cl-loop for requirement in (plist-get stage :requirements)
                            when (memq (car requirement) '(command mode-enabled))
                            collect (list 'command (intern (cadr requirement))
-                                         "Native operation for the pending requirement"
+                                         "Suggested native operation"
                                          nil "buffer"))
                   (cl-loop for requirement in (plist-get stage :requirements)
                            when (memq (car requirement)
                                       '(buffer-input minibuffer-input))
                            collect (list (car requirement) (cadr requirement)
-                                         "Required literal input" nil
+                                         "Suggested literal input" nil
                                          (if (eq (car requirement) 'buffer-input)
                                              "buffer" "minibuffer"))))))
     (unless reader
@@ -3162,7 +3092,18 @@ from chat without exposing execution tools."
              (checks (seq-filter (lambda (a) (eq (car a) 'verify))
                                  (plist-get stage :actions)))
              (check (nth check-index checks))
-             (requirements (plist-get stage :requirements))
+             (mandatory
+              (seq-filter (lambda (r)
+                            (llm-test--mandatory-operation-p r setup test))
+                          (plist-get stage :requirements)))
+             (advice (seq-difference (plist-get stage :requirements) mandatory
+                                     #'equal))
+             (requirements
+              (append mandatory
+                      (when (null checks)
+                        (list (list 'observed
+                                    (format "Perform the original requested work for goal: %s"
+                                            (plist-get stage :goal)))))))
              (_progress
               (while (and (< requirement-index (length requirements))
                           (llm-test--prerequisite-evidence-p
@@ -3221,7 +3162,7 @@ from chat without exposing execution tools."
                         collect (cons (intern (format "a%d" i))
                                       (llm-test--free-action-label a frame)))
                (when next-suggestion
-                 '((skip . "Skip the NEXT route suggestion because its precise purpose is already satisfied or its reply prompt is absent; only the guidance advances, original requirements remain mandatory")))
+                 '((skip . "Skip the NEXT route suggestion because its precise purpose is already satisfied or its reply prompt is absent; only guidance advances; original assertions and explicit operations remain mandatory")))
                (when (< extensions llm-test-decision-max-extensions)
                  '((extend . "Request new actions or EXACT literal input from chat: the needed visible value is not present among the input choices, or an operation is missing")))
                '((stuck . "Stop: no useful operation remains and the goal cannot be judged")))))
@@ -3242,14 +3183,14 @@ from chat without exposing execution tools."
                           (1+ stage-index) observation) history))
           (setq last-observation observation last-state state last-action nil)
           (let* ((context
-                  (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations with ACTUAL execution counts (alternatives, not a fixed script):\n%s\nPast EXECUTED actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nPrerequisite backbone (ordered, evidence required): %S\nCompleted prerequisites: %d/%d\nCURRENT pending prerequisite: %S\nCURRENT assertion%s: %s\nNEXT SUGGESTED operation (guidance, not a restriction): %S\nCURRENT frame:\n%s"
+                  (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations with ACTUAL execution counts (alternatives, not a fixed script):\n%s\nPast EXECUTED actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nExplicit operations and work-only goal evidence: %S\nPlanner advice (revisable, never a completion checklist): %S\nCompleted prerequisites: %d/%d\nCURRENT pending prerequisite: %S\nCURRENT assertion%s: %s\nNEXT SUGGESTED operation (guidance, not a restriction): %S\nCURRENT frame:\n%s"
                           llm-test--decision-observation-guide setup test
                           (plist-get plan :instructions)
                           (llm-test--free-operation-ledger
                            (plist-get stage :actions) executed)
                           (mapconcat #'identity (reverse history) "\n")
                           (1+ stage-index) (length stages) (plist-get stage :goal)
-                          requirements requirement-index (length requirements) pending-requirement
+                          requirements advice requirement-index (length requirements) pending-requirement
                           (if pending-requirement " (LOCKED until prerequisites complete)" "")
                           (cadr check) next-suggestion state))
                  (answers
@@ -3267,7 +3208,7 @@ from chat without exposing execution tools."
                     (list (make-llm-question-choice
                            :name 'action :choices choices
                            :instructions
-                           "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Prefer the NEXT SUGGESTED operation when appropriate, but you are free to choose any alternative when the observed UI requires exploration or recovery, or the purpose is already satisfied. Suggestions are not restrictions: normally complete prerequisites before dependent actions. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. Before a row-, heading-, or selection-dependent command, compare point-line-text with the requested target. Navigate when the cursor is on another item; do not activate the wrong row. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing. When a prerequisite is pending, work toward THAT requirement first; the original assertion is locked. Complete it through real actions, not by skipping route guidance.")))
+                           "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Prefer the NEXT SUGGESTED operation when appropriate, but you are free to choose any alternative when the observed UI requires exploration or recovery, or the purpose is already satisfied. Suggestions and planner advice are revisable; only original operations and assertions constrain completion. Discard incorrect input channels and intermediate-state guesses when the actual UI differs. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. Before a row-, heading-, or selection-dependent command, compare point-line-text with the requested target. Navigate when the cursor is on another item; do not activate the wrong row. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing. When an explicit command/key or original work-only goal is pending, complete it first; the original assertion is locked. Other planner advice is not a prerequisite. Complete it through real actions, not by skipping route guidance.")))
                    context))
                  (verdict (alist-get 'verdict answers))
                  (answer

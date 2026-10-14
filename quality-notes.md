@@ -164,3 +164,22 @@ measurements are not pooled into this fresh benchmark, and no comparative
 speedup claim is made without rerunning those baselines under the same conditions.
 No fixture-specific command sequence, hidden-oracle feedback or generated
 Elisp predicate was added. This run changed only documentation and metrics.
+
+## A1: replaceable generated guidance
+
+Branch `experiment/adaptive-decision-guidance` preserves B11 at `bac6b0b`.
+Hypothesis: retaining original assertions and source-named command/key evidence
+while making generated channels and intermediate states advisory will remove
+the contract deadlocks. A work-only goal still requires evidence that its
+original requested work occurred, not completion of every guessed state.
+The planner is told to preserve original ordering, literal constraints and
+negative assertions. Derived source-attribution defects are logged as guidance
+warnings; unsafe operations and actual native action validation remain strict.
+
+The first pilot repeats Fido partial completion, Fido TAB completion, Org
+tags/deadline, the runtime-token panel, and the deliberately false TODO test
+twice. B11's clean matched baseline was 4/10 correct. Prediction: at least 8/10
+correct, zero false passes and zero execution fallback, with median under 20 s.
+Window focus is intentionally unchanged in A1 so its effect can be tested
+separately. Full-suite measurements follow the focused pilot. Only complete
+batches without observed transport/quota failures support quality conclusions.
