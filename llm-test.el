@@ -110,6 +110,13 @@ Observation waits do not count.  Reviews remain subject to their total budget."
   :type 'natnum
   :group 'llm-test)
 
+(defcustom llm-test-free-history-snapshot-budget 8000
+  "Character budget for past visual snapshots in free decision context.
+The current frame and all action, input-transition and judgment records remain.
+Full snapshots are retained in debug logs."
+  :type 'natnum
+  :group 'llm-test)
+
 (defcustom llm-test-decision-max-extensions 2
   "Maximum requests to chat for missing decision actions during a test."
   :type 'natnum
@@ -3075,12 +3082,15 @@ same native validation as catalog extensions; assertions remain immutable."
 (defun llm-test--free-history-context (history)
   "Render HISTORY with bounded ordinary snapshots and complete event evidence.
 HISTORY is newest first.  Full snapshots remain in debug logs."
-  (let ((snapshots 0) kept)
+  (let ((snapshots 0) (characters 0) kept)
     (dolist (entry history)
       (when (or (not (and (string-prefix-p "Milestone " entry)
                          (string-match-p
                           "^Milestone [0-9]+ observed visible state:" entry)))
-                (<= (cl-incf snapshots) 8))
+                (and (<= (cl-incf snapshots) 8)
+                     (<= (+ characters (length entry))
+                         llm-test-free-history-snapshot-budget)
+                     (progn (cl-incf characters (length entry)) t)))
         (push entry kept)))
     (mapconcat #'identity kept "\n")))
 

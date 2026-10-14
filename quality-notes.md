@@ -440,3 +440,16 @@ assertion or invocation bypass is permitted. Save action logs continuously,
 including deadline failures. Prediction: focused checks pass reliably and long
 hierarchy routes recover sooner. Confirm with a complete frozen suite and the
 real asynchronous integration, without changing either during execution.
+
+## A8: bound visual history by size as well as count
+
+The retained A5 placement loop exceeded the provider context limit even though
+history kept only eight snapshots. Its last successful decision context was
+96,696 characters; a Help buffer or verbose generated plan makes eight frames
+large. A3e's failed context was 94,480 characters. This is an architecture
+failure, not network/quota disruption. Allocate at most 8,000 characters to
+past snapshots as well as the eight-frame count, preserving the current frame
+and every action, input/status transition and judgment. Full frames remain in
+debug logs. A regression uses oversized snapshots and verifies event evidence
+survives. Prediction: complete EKG batches avoid context-limit errors without
+weakening checks or querying hidden application state.

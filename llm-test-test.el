@@ -850,6 +850,20 @@ function concatenates them into a single string."
               (llm-test--free-observation
                '((windows ((header-line . "Agent Running"))))))))))
 
+(ert-deftest llm-test-history-bounds-large-frames-preserves-action-evidence ()
+  "A few huge visible frames cannot exhaust the context's history allocation."
+  (let* ((llm-test-free-history-snapshot-budget 150)
+         (history
+          (list "Milestone 2 observed visible state: current"
+                (concat "Milestone 1 observed visible state: " (make-string 200 ?x))
+                "Action (key RET): title accepted"
+                "Verify original assertion"))
+         (context (llm-test--free-history-context history)))
+    (should (string-match-p "current" context))
+    (should-not (string-match-p "xxxxxxxx" context))
+    (should (string-match-p "title accepted" context))
+    (should (string-match-p "Verify original assertion" context))))
+
 (ert-deftest llm-test-evidence-verdict-requires-support-without-contradiction ()
   "Unknown, conflicting and missing evidence cannot produce a verdict."
   (let ((yes (make-llm-decision-bool :confidence 0.95))
