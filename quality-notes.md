@@ -482,3 +482,20 @@ a wrong-target edit is rejected, navigation executes, then the edit is offered
 and accepted on the right target. Prediction: wrong-row mutations fall, with
 less than five seconds median added decision time and no false passes. Run
 the same known-failure/negative/EKG pilot with --guard-actions before adopting.
+
+## A11: advisory progress checks, immutable original assertions
+
+The field-scope pilot kept a deeper planner failure: it sometimes labeled
+'input says TODO' as a test assertion, while the same source line also requires
+marking DONE. The original-work gate then correctly refused a premature pass,
+but the invented intermediate check blocked the next goal. Query-replace has
+the same issue when preparing one field is confused with verifying the full
+operation. Add a provider-enforced check-role enum: assertion for observations
+actually requested by the original spec, progress for inferred preparation
+facts. Progress is advice; positive work-only goals still require observed
+completion, and every original assertion keeps its source and judgment gate.
+This does not remove the deliberately false TODO check. A regression verifies
+that typing progresses, the edit actually runs, then the original false check
+fails. Prediction: the same difficult core/EKG pilot succeeds without deadlocks
+on invented checks. Action checks remain optional, not adopted from A10's weak
+pilot. Evaluate this schema policy with ordinary decisions first.

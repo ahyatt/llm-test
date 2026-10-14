@@ -951,6 +951,62 @@ function concatenates them into a single string."
     (should edited)
     (should (= checks 3))))
 
+(ert-deftest llm-test-progress-check-does-not-block-a-later-negative-assertion ()
+  "A generated input checkpoint cannot force judgment before its requested edit."
+  (let* ((llm-test-free-decision-actions t) (llm-test-decision-max-actions 8)
+         (typed nil) (done nil)
+         (plan
+          (llm-test--parse-stage-plan
+           '(("instructions" . "Type, edit, judge original check")
+             ("stages" .
+              ((("goal" . "Type the heading") ("requirements" . nil)
+                ("actions" . ((("kind" . "input") ("value" . "* TODO Item")
+                                ("description" . "Type heading")
+                                ("context" . "buffer"))))
+                ("checks" . ((("text" . "Heading says TODO")
+                               ("role" . "progress") ("source" . ("test-1"))))))
+               (("goal" . "Mark DONE and judge original assertion")
+                ("requirements" . nil)
+                ("actions" . ((("kind" . "command") ("value" . "org-todo")
+                                ("description" . "Mark the heading DONE")
+                                ("context" . "buffer"))))
+                ("checks" . ((("text" . "Heading still says TODO")
+                               ("role" . "assertion")
+                               ("source" . ("test-2"))))))))))))
+    (should (eq 'progress
+                (car (cadr (plist-get (car (plist-get plan :stages)) :actions)))))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-frame) (lambda (_) "{}"))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ action)
+                 (if (eq (car action) 'buffer-input) (setq typed t)
+                   (should typed) (setq done t)) "Done"))
+              ((symbol-function 'llm-decide)
+               (lambda (_ questions _)
+                 (let* ((verdict (seq-find
+                                  (lambda (q) (eq (llm-question-name q) 'verdict))
+                                  questions))
+                        (progress (assq 'complete (llm-question-choice-choices verdict))))
+                   (list
+                    (cons 'work (make-llm-decision-bool
+                                 :confidence (if done 0.95 0.05)))
+                    (cons 'supported (make-llm-decision-bool :confidence 0.05))
+                    (cons 'contradicted (make-llm-decision-bool :confidence 0.95))
+                    (cons 'verdict (make-llm-decision-choice
+                                    :choice (if (and progress typed) 'complete 'continue)
+                                    :confidence 0.95))
+                    (cons 'action (make-llm-decision-choice
+                                   :choice 'a0 :confidence 0.95)))))))
+      (should-not
+       (llm-test-result-passed-p
+        (llm-test--run-free-decision-test
+         nil nil "" "Type the heading, then mark it DONE.\nCheck that it still says TODO."
+         plan))))
+    (should typed)
+    (should done)))
+
 (ert-deftest llm-test-frame-includes-visible-line-prefixes ()
   "Display-only hierarchy indentation is visible without changing stored text."
   (let ((info (llm-test--start-emacs)))

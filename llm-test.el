@@ -1483,7 +1483,7 @@ OPERATIONS-ONLY allows an internal stage catalog without assertions."
                                  (append '("key" "buffer-input" "minibuffer-input"
                                            "command" "verify" "fail" "judge")
                                          (when llm-test-free-decision-actions
-                                           '("request-input" "wait"))))
+                                           '("request-input" "wait" "progress"))))
 			 (stringp value) (< 0 (length value) 4001)
 			 (stringp description) (< 0 (length description) 501)
 			 (or (not (equal kind "command"))
@@ -1916,12 +1916,13 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                           :items
                           (list :type "object" :properties
                                 (list :text '(:type "string")
+                                      :role '(:type "string" :enum ["assertion" "progress"])
                                       :source
                                       (list :type "array" :minItems 1 :maxItems 12
                                             :items
                                             (list :type "string" :enum
                                                   (vconcat (mapcar #'car sources)))))
-                                :required ["text" "source"]
+                                :required ["text" "source" "role"]
                                 :additionalProperties :false)))
               (setf (plist-get stage :required)
                     ["goal" "actions" "checks" "requirements"]))))
@@ -2033,6 +2034,15 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                "Offer a wait only in goals that involve a real asynchronous "
                "operation, never to repair text or as final verification. "
                "catalog expansion. Stages are ordered goals; their operations "
+               "and progress checkpoints are advisory. Each check has role "
+               "assertion ONLY for an observation or expected result actually "
+               "requested by the original test; role progress for an inferred "
+               "preparation fact (typed input, an intermediate prompt, cursor "
+               "position or mode) that the original never asks to verify. "
+               "Never turn an inferred intermediate state into an original "
+               "assertion. Preserve every original assertion exactly, including "
+               "deliberately false assertions. Progress checkpoints do not "
+               "pass, fail or block original assertions. Operations "
                "are useful suggestions, not mandatory scripts. For values "
                "known only after a UI opens, use kind=request-input with "
                "value describing the needed visible value and its input context. "
@@ -2105,7 +2115,7 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
       (when llm-test-free-decision-actions
         (dolist (stage (plist-get plan :stages))
           (dolist (action (plist-get stage :actions))
-            (when (and (eq (car action) 'verify) (nth 5 action)
+            (when (and (memq (car action) '(verify progress)) (nth 5 action)
                        (seq-some (lambda (id) (not (assoc id sources)))
                                  (nth 5 action)))
               (error "Assertion cites an unknown original source line")))
@@ -2502,13 +2512,18 @@ Return a test result on a confident verdict, or nil to use chat."
                                 (let ((text (if (stringp check) check
                                               (alist-get "text" check nil nil #'string=)))
                                       (source (and (listp check)
-                                                   (alist-get "source" check nil nil #'string=))))
+                                                   (alist-get "source" check nil nil #'string=)))
+                                      (role (and (listp check)
+                                                 (alist-get "role" check nil nil #'string=))))
+                                  (unless (member role '(nil "assertion" "progress"))
+                                    (error "Invalid check role"))
                                   (unless (and (stringp text) (< 0 (length text) 1001)
                                                (or (stringp check)
                                                    (and (listp source) source
                                                         (seq-every-p #'stringp source))))
                                     (error "Invalid milestone check"))
-                                  `((kind . "verify") (value . ,text)
+                                  `((kind . ,(if (equal role "progress") "progress" "verify"))
+                                    (value . ,text)
                                     (description . "Milestone assertion")
                                     (optional . nil) (check-source . ,source)))) checks)))
              ;; The required goal is itself a milestone postcondition.
@@ -3218,7 +3233,7 @@ Neither missing evidence nor two conflicting positive judgments is a verdict."
      (format "%S -- executed %d times"
              action
              (cl-count (seq-take action 2) executed :test #'equal)))
-   (seq-remove (lambda (a) (eq (car a) 'verify)) suggestions) "\n"))
+   (seq-remove (lambda (a) (memq (car a) '(verify progress))) suggestions) "\n"))
 
 (defun llm-test--free-suggestion-matches-p (suggestion action)
   "Whether ACTION implements SUGGESTION for advisory progress tracking."
@@ -3346,8 +3361,10 @@ from chat without exposing execution tools."
                             (and (llm-test--mandatory-operation-p r setup test)
                                  (llm-test--operation-before-check-p r check)))
                           (plist-get stage :requirements)))
-             (advice (seq-difference (plist-get stage :requirements) mandatory
-                                     #'equal))
+             (advice (append
+                      (seq-difference (plist-get stage :requirements) mandatory #'equal)
+                      (seq-filter (lambda (a) (eq (car a) 'progress))
+                                  (plist-get stage :actions))))
              (requirements
               (append mandatory
                       (when (null checks)
@@ -3392,7 +3409,7 @@ from chat without exposing execution tools."
                (t `((verify . ,(format "Verify/%s" (cadr check)))
                     (fail . ,(format "Fail/Observed contradiction: %s" (cadr check)))
                     (continue . "Continue: assertion evidence is still missing")))))
-             (suggested (seq-remove (lambda (a) (eq (car a) 'verify))
+             (suggested (seq-remove (lambda (a) (memq (car a) '(verify progress)))
                                     (plist-get stage :actions)))
              (next-suggestion-index
               (cl-loop for i from 0 below (length suggested)
