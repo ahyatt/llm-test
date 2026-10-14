@@ -1,0 +1,24 @@
+group: EKG task insertion
+setup: |
+  EKG, ekg-org and ekg-agent are loaded with an isolated temporary database.
+  All startup data needed by each test is provided. Do not initialize a database.
+  Begin in *scratch*. The task interface uses ekg-org-view-mode.
+tests:
+  - description: |
+      Run ekg-org-view. Verify that the view says no org tasks were found.
+      Create a top-level task titled "Do my taxes" through the view's ordinary
+      create interface. Enter its title only when the title minibuffer opens
+      and confirm it. Refresh the view after creation.
+      Verify that "Do my taxes" is saved as a top-level TODO task, the
+      minibuffer is closed, and no insertion placeholder remains.
+  - description: |
+      The database already contains a top-level TODO task "Do my taxes" with
+      children "Gather receipts" and "Submit return". Run ekg-org-view.
+      Locate the parent and use the view's create interface to add a new
+      top-level sibling AFTER its entire subtree titled
+      "Celebrate with a nice dinner out". Use the visible insertion slot
+      controls and instructions to establish the correct location and level
+      before confirming the position and entering the title in the minibuffer.
+      Refresh the view after saving. Verify that the parent and both children
+      remain, the celebration is a top-level TODO task after the parent subtree,
+      the minibuffer is closed, and no insertion placeholder remains.

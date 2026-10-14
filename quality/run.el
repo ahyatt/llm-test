@@ -178,6 +178,23 @@
                     llm-test-quality-menu-selected
                     (equal (buffer-name) llm-test-quality-target-name)
                     (string-match-p \"Found by exploring\" (buffer-string))))")
+           (`("EKG task insertion" . ,case)
+            (format
+             "(and (not (active-minibuffer-window))
+                   (with-current-buffer \"*ekg-org-tasks*\"
+                     (not ekg-org-view--insert-overlay))
+                   (let* ((roots (ekg-org-view--sorted-top-level))
+                          (titles (mapcar #'ekg-org--note-title roots)))
+                     (and (equal titles '%S)
+                          (seq-every-p (lambda (n) (equal (ekg-org--state n) \"TODO\")) roots)
+                          %s)))"
+             (if (= case 1) '("Do my taxes")
+               '("Do my taxes" "Celebrate with a nice dinner out"))
+             (if (= case 1) "t"
+               "(equal (sort (mapcar #'ekg-org--note-title
+                              (ekg-org-get-child-notes-of-id
+                               (ekg-note-id (car roots)))) #'string<)
+                       '(\"Gather receipts\" \"Submit return\"))")))
            (_ (error "No independent oracle for %s/%s" name index)))))
     (equal "t" (llm-test--eval-in-emacs info (format "(and %s t)" code)))))
 
@@ -214,11 +231,21 @@
        (group (llm-test--parse-yaml-file file))
        (spec (nth (1- index) (llm-test-group-tests group)))
        (info (llm-test--start-emacs
+              :extra-load-path
+              (when (equal (llm-test-group-name group) "EKG task insertion")
+                (unless (getenv "LLM_TEST_QUALITY_EKG_DIRECTORY")
+                  (error "EKG task-view scenarios require --ekg-directory"))
+                load-path)
               :init-forms
-              (when (equal (llm-test-group-name group) "UI exploration")
+              (cond
+               ((equal (llm-test-group-name group) "UI exploration")
                 `((load ,(expand-file-name
                           "fixtures.el" (file-name-directory load-file-name))
-                        nil t)))))
+                        nil t)))
+               ((equal (llm-test-group-name group) "EKG task insertion")
+                `((load ,(expand-file-name
+                          "ekg-fixtures.el" (file-name-directory load-file-name))
+                        nil t))))))
        (start (float-time))
        (record nil))
   (with-temp-file (getenv "LLM_TEST_QUALITY_PROCESS")

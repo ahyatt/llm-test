@@ -266,3 +266,25 @@ validation and original-work/assertion judgments remain unchanged.
 A local regression checks real selection and rejection after layout changes.
 Prediction: both dynamic Buffer Menu attempts correct without scripted row
 selection or oracle feedback. Then freeze all thirteen workflows twice.
+
+A1e (`d3baa65`, `adaptive-scoped-work-pilot`): 10/10 correct, median 13.5 s,
+zero false passes. This reached the contract pilot target. A2 (`23fb407`,
+`adaptive-window-focus-pilot`): both menu attempts correct, median 9.2 s.
+The frozen `adaptive-final-confirmation` completed 25/26 correct, median
+13.6 s. One subtree-edit run stopped after repeated wrong-level recovery;
+its second repetition passed. Keep the failure; no claim of perfect reliability.
+
+## A3: focused EKG insertion through the actual application
+
+Use an optional EKG checkout and fresh temporary SQLite database. The first
+scenario creates a task in an empty view; the second starts with a parent and
+two children and creates a top-level sibling after their subtree. Startup
+fixtures use EKG's real API; all tested actions run through real-provider UI
+execution. Independent postconditions check persistent root titles/order, TODO
+state, unchanged children, inactive minibuffer and no insertion overlay. They
+are not passed to the agent. No fixed insertion-key count is prescribed.
+Hypothesis: source-aware checks, native active maps, channel applicability and
+visible focus will support both flows. Run each twice before the complete
+asynchronous create/plan/append workflow. EKG dependencies and fixture startup
+are validated separately; startup failure is not model-quality evidence.
+The EKG checkout used here is `93387bb`; it is read-only and unmodified.
