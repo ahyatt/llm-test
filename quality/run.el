@@ -190,11 +190,18 @@
                           %s)))"
              (if (= case 1) '("Do my taxes")
                '("Do my taxes" "Celebrate with a nice dinner out"))
-             (if (= case 1) "t"
-               "(equal (sort (mapcar #'ekg-org--note-title
+             (cond
+              ((= case 1) "t")
+              ((= case 3)
+               "(let ((children (ekg-org-get-child-notes-of-id
+                                 (ekg-note-id (car roots)))))
+                  (and children
+                       (seq-some (lambda (n) (equal (ekg-org--state n) \"TODO\"))
+                                 children)))")
+              (t "(equal (sort (mapcar #'ekg-org--note-title
                               (ekg-org-get-child-notes-of-id
                                (ekg-note-id (car roots)))) #'string<)
-                       '(\"Gather receipts\" \"Submit return\"))")))
+                       '(\"Gather receipts\" \"Submit return\"))"))))
            (_ (error "No independent oracle for %s/%s" name index)))))
     (equal "t" (llm-test--eval-in-emacs info (format "(and %s t)" code)))))
 

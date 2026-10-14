@@ -19,12 +19,13 @@ CASES = [("visual-line-tests.yaml", 1), ("ido-tests.yaml", 1)] + [
      ("../quality-scenarios/exploration.yaml", 1),
      ("../quality-scenarios/exploration.yaml", 2),
      ("../quality-scenarios/ekg-insertion.yaml", 1),
-     ("../quality-scenarios/ekg-insertion.yaml", 2)]
+     ("../quality-scenarios/ekg-insertion.yaml", 2),
+     ("../quality-scenarios/ekg-insertion.yaml", 3)]
 
 parser = argparse.ArgumentParser(__doc__)
 parser.add_argument("label")
 parser.add_argument("--repeats", type=int, default=1)
-parser.add_argument("--case", type=int, action="append", help="Case number, 1..15")
+parser.add_argument("--case", type=int, action="append", help="Case number, 1..16")
 parser.add_argument("--reasoning", action="store_true")
 parser.add_argument("--free", action="store_true", help="Free decision actions")
 parser.add_argument("--routing", choices=["throughput", "latency"],
@@ -35,9 +36,9 @@ parser.add_argument("--llm-directory", required=True, type=Path)
 parser.add_argument("--ekg-directory", type=Path, help="Optional EKG checkout for task-view scenarios")
 parser.add_argument("--output", type=Path, default=ROOT / "quality" / "runs")
 args = parser.parse_args()
-selected_cases = args.case or list(range(1, 16 if args.ekg_directory else 14))
-if any(n < 1 or n > 15 for n in selected_cases):
-    parser.error("Case numbers must be between 1 and 15")
+selected_cases = args.case or list(range(1, 17 if args.ekg_directory else 14))
+if any(n < 1 or n > 16 for n in selected_cases):
+    parser.error("Case numbers must be between 1 and 16")
 if any(n > 13 for n in selected_cases) and not args.ekg_directory:
     parser.error("EKG cases require --ekg-directory")
 out = args.output / args.label
@@ -79,6 +80,7 @@ for repeat in range(1, args.repeats + 1):
                    LLM_TEST_QUALITY_SCENARIO=str(snapshot / "testscripts" / filename),
                    LLM_TEST_QUALITY_INDEX=str(index),
                    LLM_TEST_QUALITY_PROCESS=str(prefix) + ".process.json",
+                   LLM_TEST_QUALITY_INNER_LLM_LOG=str(prefix) + ".inner.llm.log",
                    LLM_TEST_QUALITY_LLM_LOG=str(prefix) + ".llm.log")
         if args.ekg_directory:
             env["LLM_TEST_QUALITY_EKG_DIRECTORY"] = str(args.ekg_directory.resolve())
@@ -90,7 +92,8 @@ for repeat in range(1, args.repeats + 1):
         with open(str(prefix) + ".stdout.log", "w") as log:
             try:
                 result = subprocess.run(command, cwd=ROOT, env=env, stdout=log,
-                                        stderr=subprocess.STDOUT, timeout=150)
+                                        stderr=subprocess.STDOUT,
+                                        timeout=240 if number == 16 else 150)
                 exit_code = result.returncode
             except subprocess.TimeoutExpired:
                 exit_code = 124

@@ -384,3 +384,17 @@ For confirmation, judge the current minibuffer reply or selection separately.
 Accepting a selection may open a later title prompt, so missing future input
 must not veto a correct current placement. Prediction: a fresh focused batch
 passes 4/4 without a long placement loop. Assertions and oracles stay unchanged.
+
+## A4: real asynchronous create, plan and append
+
+Expose a fixed three-second observation wait outside active input/selection
+phases, retaining wait events while permitting unchanged UI during a real job.
+Include visible window headers in compact observations. The optional EKG
+integration scenario creates its parent through the UI, invokes its real
+planning agent with Gemma, waits, then appends a sibling after whatever plan
+was actually produced. There are no seeded subtasks in this case. Configure
+both required application planning providers; save inner conversations
+separately. Independent database checks require actual saved TODO children and
+correct root ordering. Prediction: focused insertion remains correct and the
+full integration succeeds twice without tool-chat fallback. Inner application
+calls are distinct from the outer controller's planner/review counters.

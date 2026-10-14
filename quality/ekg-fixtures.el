@@ -15,6 +15,40 @@
 (require 'ekg)
 (require 'ekg-org)
 (require 'ekg-agent)
+(require 'llm-openai)
+;; The current provider tool dispatcher still uses legacy `incf'.
+(require 'cl)
+
+(when (= (string-to-number (getenv "LLM_TEST_QUALITY_INDEX")) 3)
+  (dolist (model '("gemma-4-31b-it"))
+    (llm-models-add :name model :symbol (intern model) :regex model
+                    :capabilities '(generation tool-use reasoning json-response)
+                    :context-length 262144))
+  (let* ((credentials
+          (json-parse-string
+           (with-temp-buffer
+             (insert-file-contents (getenv "LLM_TEST_QUALITY_CREDENTIALS"))
+             (buffer-string)) :object-type 'plist))
+         (provider
+          (make-llm-openrouter
+           :key (plist-get credentials :openrouter)
+           :chat-model (getenv "LLM_TEST_QUALITY_MODEL")
+           :default-chat-temperature 0
+           :default-chat-non-standard-params
+           `(("provider" . ((require_parameters . t)
+                            (sort . ,(getenv "LLM_TEST_QUALITY_ROUTING"))))))))
+    (setq ekg-llm-provider provider
+          ekg-agent-org-plan-provider provider
+          ekg-agent-org-plan-reasoning nil
+          llm-log t llm-warn-on-nonfree nil)))
+
+(defun llm-test-quality-ekg-save-inner-log (&rest _)
+  "Retain the real application agent's conversations separately."
+  (when-let* ((log (get-buffer "*llm log*"))
+              (file (getenv "LLM_TEST_QUALITY_INNER_LLM_LOG")))
+    (with-current-buffer log
+      (write-region (point-min) (point-max) file nil 'silent))))
+(advice-add 'llm--log :after #'llm-test-quality-ekg-save-inner-log)
 
 (defvar llm-test-quality-ekg-directory (make-temp-file "llm-test-ekg-" t))
 (setq ekg-db-file (expand-file-name "tasks.sqlite" llm-test-quality-ekg-directory)
@@ -41,6 +75,7 @@
 
 (add-hook 'kill-emacs-hook
           (lambda ()
+            (llm-test-quality-ekg-save-inner-log)
             (when (and (boundp 'ekg-db) ekg-db) (ignore-errors (ekg-close)))
             (delete-directory llm-test-quality-ekg-directory t)))
 (switch-to-buffer (get-buffer-create "*scratch*"))

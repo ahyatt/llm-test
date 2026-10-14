@@ -2123,6 +2123,11 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
 (defun llm-test--decision-act (emacs-info action)
   "Execute ACTION in EMACS-INFO and return its result."
   (pcase (car action)
+    ('wait
+     ;; Process parent callbacks while the UI subprocess runs independently.
+     (unless (equal (cadr action) 3) (error "Invalid observation wait"))
+     (sit-for 3)
+     "Waited 3 seconds; observe the UI again")
     ('focus-window
      (unless (and (integerp (cadr action)) (>= (cadr action) 0)
                   (stringp (nth 5 action)))
@@ -2981,6 +2986,8 @@ same native validation as catalog extensions; assertions remain immutable."
                           (alist-get 'number (alist-get 'selected-window frame))))
                  (append (alist-get 'windows frame) nil))))
     (pcase (car action)
+      ('wait (not (or active reader selection
+                      (alist-get 'isearch-active frame))))
       ('focus-window
        (and (not (or active reader (alist-get 'isearch-active frame)))
             (not (equal (cadr action)
@@ -3011,6 +3018,7 @@ same native validation as catalog extensions; assertions remain immutable."
 (defun llm-test--free-action-label (action frame)
   "Describe ACTION's actual execution semantics in FRAME."
   (pcase (car action)
+    ('wait "wait/Wait 3 seconds for an ongoing asynchronous operation, then observe again. This does not start, retry or complete any command")
     ('focus-window
      (format "focus-window/Select visible window %d showing %S; current selection is %S. This changes focus, not buffer contents"
              (cadr action) (nth 5 action)
@@ -3064,6 +3072,7 @@ HISTORY is newest first.  Full snapshots remain in debug logs."
                         (t "buffer")))
          (actions
           (append (plist-get stage :actions) pool
+                  '((wait 3 "Observe asynchronous progress" nil "buffer"))
                   (cl-loop for w in (append (alist-get 'windows frame) nil)
                            collect (list 'focus-window (alist-get 'number w)
                                          "Select this visible window" nil
@@ -3114,7 +3123,7 @@ HISTORY is newest first.  Full snapshots remain in debug logs."
                  (seq-filter
                   (lambda (entry)
                     (memq (car entry)
-                          '(number buffer mode read-only point point-line point-column
+                          '(number buffer mode header-line read-only point point-line point-column
                             point-line-text visible-start visible-end point-min
                             point-max display-transformed highlights lines)))
                   window))
@@ -3321,9 +3330,10 @@ from chat without exposing execution tools."
                        emacs-info stage pool frame))
              (catalog
               (seq-remove
-               (lambda (a) (>= (cl-count (list stage-index observation
-                                               (seq-take a 2))
-                                         seen :test #'equal) 2)) catalog))
+               (lambda (a) (and (not (eq (car a) 'wait))
+                                (>= (cl-count (list stage-index observation
+                                                   (seq-take a 2))
+                                             seen :test #'equal) 2))) catalog))
              (choices
               (append
                (cl-loop for a in catalog for i from 0

@@ -22,3 +22,18 @@ tests:
       Refresh the view after saving. Verify that the parent and both children
       remain, the celebration is a top-level TODO task after the parent subtree,
       the minibuffer is closed, and no insertion placeholder remains.
+  - description: |
+      Run ekg-org-view and create a top-level TODO task "Do my taxes" through
+      the normal create interface. Confirm its title in the minibuffer.
+      On that task, run ekg-agent-org-plan-task. This launches the real
+      asynchronous planning agent. Observe its visible progress and wait for
+      completion; do not relaunch it. Allow up to 120 seconds for planning.
+      Verify that the parent now has at least one saved TODO subtask.
+      Return to the task view with ekg-org-view if a result window has focus.
+      Add a top-level sibling "Celebrate with a nice dinner out" AFTER the
+      entire parent subtree through the ordinary create interface. Establish
+      the visible insertion location and level before accepting the placement;
+      then enter and confirm its title in the minibuffer. Refresh the view.
+      Verify that "Do my taxes" remains a top-level TODO task with at least
+      one TODO child, the celebration is a top-level TODO task after its
+      subtree, the minibuffer is closed, and no insertion placeholder remains.

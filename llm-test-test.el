@@ -366,8 +366,8 @@ function concatenates them into a single string."
     (let ((catalog (llm-test--free-action-catalog
                     nil '(:requirements ((mode-enabled "text-mode" ("setup-1"))))
                     nil nil)))
-      (should (= (length catalog) 1))
-      (should (equal (seq-take (car catalog) 2) '(command text-mode))))))
+      (should (seq-some (lambda (a) (equal (seq-take a 2) '(command text-mode)))
+                        catalog)))))
 
 (ert-deftest llm-test-progress-review-cannot-bypass-facts-or-assertions ()
   "A tool-free review can acknowledge only the current observed requirement."
@@ -788,7 +788,9 @@ function concatenates them into a single string."
                              ((number . 1) (buffer . "*Menu*"))]))))
     (cl-letf (((symbol-function 'llm-test--decision-key-actions)
                (lambda (_) nil)))
-      (let ((catalog (llm-test--free-action-catalog nil nil nil frame)))
+      (let ((catalog (seq-filter
+                      (lambda (a) (eq (car a) 'focus-window))
+                      (llm-test--free-action-catalog nil nil nil frame))))
         (should (= (length catalog) 1))
         (should (equal (seq-take (car catalog) 2) '(focus-window 1)))
         (should (string-match-p "\\*Menu\\*"
@@ -826,6 +828,26 @@ function concatenates them into a single string."
     (should (string-match-p "Action (key RET)" context))
     (should (string-match-p "prompt closed" context))
     (should (string-match-p "Verify original assertion" context))))
+
+(ert-deftest llm-test-wait-observes-without-reissuing-a-command ()
+  "A bounded wait preserves async progress and stays out of input phases."
+  (let ((waited nil))
+    (cl-letf (((symbol-function 'sit-for)
+               (lambda (seconds) (setq waited seconds))))
+      (should (stringp (llm-test--decision-act nil '(wait 3))))
+      (should (= waited 3))
+      (should-error (llm-test--decision-act nil '(wait 120))))
+    (should (llm-test--free-action-applicable-p '(wait 3) nil))
+    (dolist (frame '(((minibuffer (active . t)))
+                     ((selection-active . t))
+                     ((input-request . t))
+                     ((isearch-active . t))))
+      (should-not (llm-test--free-action-applicable-p '(wait 3) frame)))
+    (should (string-match-p
+             "Agent Running"
+             (prin1-to-string
+              (llm-test--free-observation
+               '((windows ((header-line . "Agent Running"))))))))))
 
 (ert-deftest llm-test-frame-includes-visible-line-prefixes ()
   "Display-only hierarchy indentation is visible without changing stored text."
