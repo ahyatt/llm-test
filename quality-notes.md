@@ -307,3 +307,25 @@ its suggested purpose before acting or confirming a placement. Guessed cursor
 navigation is not proof that an active widget selection moved. Repeat both
 corrected EKG scenarios twice with real providers and persistent-state oracles.
 Prediction: both flows succeed without a fixed key script.
+
+A3b kept all four failures: both empty-view tasks were correctly saved but
+work readiness stayed uncertain, and both nonempty creations used the wrong
+slot. The frame now faithfully exposes hierarchy indentation. No infrastructure
+errors occurred; these are quality findings, not provider failures.
+
+## A3c: review original work and validate visible acceptance
+
+A bounded review can acknowledge original positive work when its Boolean
+judgment is uncertain, after every named invocation contract has been satisfied.
+The proof is bound to the same original source scope and visible observation;
+it cannot pass an assertion, survive changed UI, or unlock a later original
+operation. The decision model still judges each unchanged original assertion.
+
+Expose the currently overriding UI map as selection-active and its public
+controls. A Boolean in the same request checks whether visible placement or
+minibuffer input is appropriate to accept. If a proposed RET would accept an
+incorrect preview/input, choose again from actual adjustment/cancel controls,
+with confirmation excluded. This is a generic input/selection precondition,
+not a hard-coded insertion path or EKG-private state. A regression proves a
+premature RET is replaced by typing and only then confirmation. Repeat both
+focused EKG scenarios twice; target 4/4, no false passes.

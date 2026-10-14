@@ -534,6 +534,22 @@ The YAML should contain a single group document with keys:
              :windows windows
              :input-request llm-test--input-request
              :pending-display llm-test--pending-display
+             :selection-active
+             (if (and (not (bound-and-true-p isearch-mode))
+                      (not llm-test--input-request)
+                      (or overriding-local-map overriding-terminal-local-map))
+                 t json-false)
+             :selection-controls
+             (let ((controls (make-hash-table :test 'equal))
+                   (map (or overriding-terminal-local-map overriding-local-map)))
+               (when (and map (not (bound-and-true-p isearch-mode)))
+                 (map-keymap
+                  (lambda (event command)
+                    (when (and (symbolp command) (commandp command))
+                      (puthash (key-description (vector event))
+                               (symbol-name command) controls)))
+                  map))
+               controls)
              :key-bindings
              (let ((bindings (make-hash-table :test 'equal)))
                (dolist (key (unless llm-test--input-request
@@ -3002,8 +3018,18 @@ same native validation as catalog extensions; assertions remain immutable."
                                        (alist-get 'key-bindings frame)))))
                  (format " (currently %s)" binding) "")
              (if (and (equal (nth 4 action) "buffer") (not (nth 5 action)))
-                 (format "; suggested purpose: %s. Acts at the CURRENT cursor or UI; it does not automatically find that target"
+                (format "; suggested purpose: %s. Acts at the CURRENT cursor or UI; it does not automatically find that target"
                          (nth 2 action)) "")))))
+
+(defun llm-test--confirmation-action-p (action frame)
+  "Whether ACTION accepts the currently active prompt or selection in FRAME."
+  (and (or (alist-get 'active (alist-get 'minibuffer frame))
+           (alist-get 'selection-active frame))
+       (or (and (eq (car action) 'key) (equal (cadr action) "RET"))
+           (and (eq (car action) 'command)
+                (equal (symbol-name (cadr action))
+                       (or (alist-get 'RET (alist-get 'selection-controls frame))
+                           (alist-get 'RET (alist-get 'key-bindings frame))))))))
 
 (defun llm-test--free-action-catalog (emacs-info stage pool frame)
   "Combine STAGE suggestions, POOL inputs and FRAME bindings in EMACS-INFO."
@@ -3070,6 +3096,8 @@ same native validation as catalog extensions; assertions remain immutable."
                   window))
                (append (alist-get 'windows frame) nil)))
         (cons 'isearch-active (alist-get 'isearch-active frame))
+        (cons 'selection-active (alist-get 'selection-active frame))
+        (cons 'selection-controls (alist-get 'selection-controls frame))
         (cons 'minibuffer (alist-get 'minibuffer frame))
         (cons 'input-request (alist-get 'input-request frame))))
 
@@ -3162,6 +3190,7 @@ from chat without exposing execution tools."
          (last-action nil) (input-seen nil) (command-sequence 0)
          (history nil) (executed nil) (seen nil) (last-observation nil)
          (last-state nil) (result nil)
+         (work-proof nil)
          (print-escape-newlines t))
     (llm-test--eval-in-emacs
      emacs-info
@@ -3308,6 +3337,14 @@ from chat without exposing execution tools."
                   (llm-decide
                    provider
                    (append
+                    (when (or (alist-get 'active (alist-get 'minibuffer frame))
+                              (alist-get 'selection-active frame))
+                      (list (make-llm-question-bool
+                             :name 'confirmation
+                             :instructions
+                             "Is the CURRENT visible selection, placement or prompt input ready to accept for the ORIGINAL requested operation? Check its actual target, placement, level or literal input before RET. This is a precondition for committing the current UI, not proof that all later work or assertions are complete. A suggested confirmation is not evidence that the preview is correct."
+                             :true-description "The current preview/input is appropriate; it may be accepted."
+                             :false-description "Adjust the current UI selection or input before accepting.")))
                     (when (and verdict-choices (not pending-requirement))
                       (list
                        (make-llm-question-bool
@@ -3337,6 +3374,7 @@ from chat without exposing execution tools."
                  (work (alist-get 'work answers))
                  (work-ready
                   (or pending-requirement
+                      (equal work-proof (list stage-index (llm-test--original-work-scope setup test check) observation))
                       (and (llm-decision-bool-p work)
                            (> (llm-decision-bool-confidence work) 0.5))))
                  (answer
@@ -3356,6 +3394,47 @@ from chat without exposing execution tools."
             (llm-test--log "[Free decision context %d]\n%s" step context)
             (llm-test--log "[Free decision choices] %S" choices)
             (llm-test--log "[Original work ready] %S; answer: %S" work-ready work)
+            (when (and (assq choice choices)
+                       (string-prefix-p "a" (symbol-name choice))
+                       (llm-test--confirmation-action-p
+                        (nth (string-to-number (substring (symbol-name choice) 1))
+                             catalog) frame)
+                       (not (and (llm-decision-bool-p (alist-get 'confirmation answers))
+                                 (> (llm-decision-bool-confidence
+                                     (alist-get 'confirmation answers)) 0.5))))
+              (let* ((controls (alist-get 'selection-controls frame))
+                     (alternatives
+                      (seq-remove
+                       (lambda (entry)
+                         (and (string-prefix-p "a" (symbol-name (car entry)))
+                              (let ((a (nth (string-to-number
+                                             (substring (symbol-name (car entry)) 1))
+                                            catalog)))
+                                (or (llm-test--confirmation-action-p a frame)
+                                    (and (alist-get 'selection-active frame)
+                                         (not
+                                          (or (eq (car a) 'focus-window)
+                                              (and (eq (car a) 'key)
+                                                   (alist-get (intern (cadr a)) controls))
+                                              (and (eq (car a) 'command)
+                                                   (member (symbol-name (cadr a))
+                                                           (mapcar #'cdr controls))))))))))
+                       choices))
+                     (retry (alist-get
+                             'action
+                             (llm-decide provider
+                                         (list (make-llm-question-choice
+                                                :name 'action :choices alternatives
+                                                :instructions
+                                                "The current UI is not ready to accept. Use its actual active controls to adjust the preview/input, or cancel/recover. Buffer cursor movement does not move a different widget selection."))
+                                         context))))
+                (llm-test--log "[Confirmation deferred] %S; alternatives %S"
+                               (alist-get 'confirmation answers) alternatives)
+                (setq choice (and (llm-decision-choice-p retry)
+                                  (llm-decision-choice-choice retry))
+                      confidence (and (llm-decision-choice-p retry)
+                                      (llm-decision-choice-confidence retry)))
+                (unless (assq choice alternatives) (setq choice 'stuck))))
             (llm-test--log "[Free decision %d] %s (%s)" step choice confidence)
             (when (or (not (or (assq choice choices) (and (assq choice verdict-choices)
                                                           (memq choice '(complete verify fail))
@@ -3371,10 +3450,18 @@ from chat without exposing execution tools."
                   (let ((review (llm-test--review-decision-progress
                                  (llm-test--planner-provider) emacs-info
                                  (format "%s\nProposed stop: %s" context choice)
-                                 pending-requirement)))
+                                 (or pending-requirement
+                                     (when (not work-ready)
+                                       (list 'observed
+                                             (llm-test--original-work-scope
+                                              setup test check)))))))
                     (push (format "Progress review: %S" review) history)
                     (pcase (plist-get review :status)
-                      ('complete-prerequisite (setq choice 'complete))
+                      ('complete-prerequisite
+                       (if pending-requirement
+                           (setq choice 'complete)
+                         (setq work-proof (list stage-index (llm-test--original-work-scope setup test check) observation)
+                               choice 'reviewed)))
                       ('recover
                        (setq pool (append (plist-get review :actions) pool)
                              choice 'reviewed))))

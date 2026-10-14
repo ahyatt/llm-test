@@ -439,6 +439,53 @@ function concatenates them into a single string."
     (should-not (llm-test--operation-before-check-p confirmation (car checks)))
     (should (llm-test--operation-before-check-p confirmation (cadr checks)))))
 
+(ert-deftest llm-test-confirmation-waits-for-appropriate-input ()
+  "A proposed RET cannot commit an unfinished prompt."
+  (let ((typed nil) (closed nil) (calls 0))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_)
+                 (if closed "{}"
+                   "{\"minibuffer\":{\"active\":true}}")))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ a)
+                 (if (eq (car a) 'key)
+                     (progn (should typed) (setq closed t))
+                   (setq typed t))
+                 "done"))
+              ((symbol-function 'llm-decide)
+               (lambda (_ questions _)
+                 (cl-incf calls)
+                 (if (= calls 2)
+                     (progn
+                       (should (= (length questions) 1))
+                       (should-not (assq 'a1 (llm-question-choice-choices
+                                             (car questions))))
+                       (list (cons 'action (make-llm-decision-choice
+                                            :choice 'a0 :confidence 0.95))))
+                   (list (cons 'confirmation (make-llm-decision-bool
+                                             :confidence (if typed 0.95 0.05)))
+                         (cons 'work (make-llm-decision-bool :confidence 0.95))
+                         (cons 'verdict (make-llm-decision-choice
+                                        :choice 'verify :confidence 0.95))
+                         (cons 'action (make-llm-decision-choice
+                                       :choice 'a1 :confidence 0.95)))))))
+      (should
+       (llm-test-result-passed-p
+        (llm-test--run-free-decision-test
+         nil nil "" "Enter Title, then press RET. Verify completion."
+         '(:instructions "Finish prompt"
+           :stages ((:goal "Entered"
+                     :requirements ((key "RET" ("test-1")))
+                     :actions ((minibuffer-input "Title" "Title" nil "minibuffer")
+                               (key "RET" "Confirm" nil "minibuffer")
+                               (verify "Complete" "Check" nil))))))))
+      (should typed)
+      (should closed)
+      (should (= calls 4)))))
+
 (ert-deftest llm-test-advice-does-not-lock-an-original-assertion ()
   "A wrong generated input channel cannot block an already satisfied test."
   (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) nil))
@@ -762,7 +809,7 @@ function concatenates them into a single string."
             (should (member "   child\n" (append (alist-get 'lines window) nil)))
             (should (eq t (alist-get 'display-transformed window))))
           (should (equal "\"parent\\nchild\\n\""
-                         (llm-test--eval-in-emacs info "(buffer-substring-no-properties (point-min) (point-max))"))))
+                         (llm-test--eval-in-emacs info "(with-current-buffer \"prefixes\" (buffer-substring-no-properties (point-min) (point-max)))"))))
       (llm-test--stop-emacs info))))
 
 (ert-deftest llm-test-focus-selects-only-the-observed-live-window ()
