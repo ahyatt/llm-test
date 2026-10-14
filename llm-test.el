@@ -104,6 +104,13 @@ Missing or ambiguous evidence permits further observation or recovery."
   :type 'number
   :group 'llm-test)
 
+(defcustom llm-test-free-check-actions nil
+  "When non-nil, independently check free action proposals before execution.
+The decision provider checks the actual target and input phase.  Declined
+proposals do not execute and are suppressed until the visible state changes."
+  :type 'boolean
+  :group 'llm-test)
+
 (defcustom llm-test-free-review-after-actions 12
   "Review a free route after this many UI actions without goal/check progress.
 Observation waits do not count.  Reviews remain subject to their total budget."
@@ -3108,6 +3115,32 @@ Neither missing evidence nor two conflicting positive judgments is a verdict."
        ((and (>= no threshold) (<= yes (- 1 threshold)))
         (make-llm-decision-choice :choice 'fail :confidence no))))))
 
+(defun llm-test--free-action-appropriate-p (provider action frame context)
+  "Independently check ACTION against FRAME and original CONTEXT with PROVIDER."
+  (let* ((selected (alist-get 'selected-window frame))
+         (window (seq-find
+                  (lambda (w) (equal (alist-get 'number w)
+                                     (alist-get 'number selected)))
+                  (append (alist-get 'windows frame) nil)))
+         (answer
+          (alist-get
+           'appropriate
+           (llm-decide
+            provider
+            (list (make-llm-question-bool
+                   :name 'appropriate
+                   :instructions
+                   (format "Would this ONE proposed action advance the CURRENT original work, or useful exploration/recovery, given its ACTUAL native effect and target? Proposed action: %s. CURRENT selected UI: %S; cursor row: %S; CURRENT prompt: %S. Check the action itself, not whether the entire goal or assertion is complete. A row-dependent edit must affect the requested item NOW; a suggested purpose does not automatically navigate there. A reply must belong to the actual current field. Navigation/help that establishes missing evidence is useful. Reject incorrect targets, wrong input fields, repeated completed typing/toggles and waits without pending work. A proposal is not execution."
+                           (llm-test--free-action-label action frame) selected
+                           (alist-get 'point-line-text window)
+                           (alist-get 'minibuffer frame))
+                   :true-description "This action is appropriate now."
+                   :false-description "Do not execute it in the current UI state."))
+            context))))
+    (and (llm-decision-bool-p answer)
+         (>= (llm-decision-bool-confidence answer)
+             llm-test-free-evidence-threshold))))
+
 (defun llm-test--free-action-catalog (emacs-info stage pool frame)
   "Combine STAGE suggestions, POOL inputs and FRAME bindings in EMACS-INFO."
   (let* ((reader (alist-get 'input-request frame))
@@ -3267,7 +3300,7 @@ from chat without exposing execution tools."
          (last-action nil) (input-seen nil) (command-sequence 0)
          (history nil) (executed nil) (seen nil) (last-observation nil)
          (last-state nil) (result nil) (last-input-state nil)
-         (work-proof nil) (actions-since-progress 0)
+         (work-proof nil) (actions-since-progress 0) (declined-actions 0)
          (print-escape-newlines t))
     (llm-test--eval-in-emacs
      emacs-info
@@ -3345,7 +3378,7 @@ from chat without exposing execution tools."
                                     (alist-get 'sequence event))) events)))
                       (setf (alist-get 'command-events frame) events))))
                 (cl-incf requirement-index)
-                (setq actions-since-progress 0)
+                (setq actions-since-progress 0 declined-actions 0)
                 (setq input-seen nil)))
              (pending-requirement (nth requirement-index requirements))
              (advance (and (not pending-requirement) (null checks)))
@@ -3394,7 +3427,8 @@ from chat without exposing execution tools."
               (push (format "Prerequisite goal complete: %s" (plist-get stage :goal)) history)
               (cl-incf stage-index)
               (setq check-index 0 completed-suggestions nil requirement-index 0
-                    input-seen nil last-action nil actions-since-progress 0)
+                    input-seen nil last-action nil actions-since-progress 0
+                    declined-actions 0)
               (when (= stage-index (length stages))
                 (setq result
                       (make-llm-test-result
@@ -3563,7 +3597,21 @@ from chat without exposing execution tools."
                                                           work-ready))) (not confidence)
                                                           (< confidence minimum))
               (setq choice 'extend))
+            (when (and llm-test-free-check-actions (assq choice choices)
+                       (string-prefix-p "a" (symbol-name choice)))
+              (let ((action (nth (string-to-number
+                                 (substring (symbol-name choice) 1)) catalog)))
+                (unless (llm-test--free-action-appropriate-p
+                         provider action frame context)
+                  (dotimes (_ 2)
+                    (push (list stage-index observation (seq-take action 2)) seen))
+                  (cl-incf declined-actions)
+                  (push (format "Action proposal declined, NOT executed: %S at UI %S"
+                                action (alist-get 'selected-window frame)) history)
+                  (llm-test--log "[Action proposal declined] %S" action)
+                  (setq choice 'reviewed))))
             (when (and (or (memq choice '(stuck fail))
+                           (>= declined-actions 3)
                            (and (> llm-test-free-review-after-actions 0)
                                 (not (memq choice '(complete verify fail)))
                                 (>= actions-since-progress
@@ -3601,7 +3649,7 @@ from chat without exposing execution tools."
                (push (format "Prerequisite %d observed: %S"
                              (1+ requirement-index) pending-requirement) history)
                (cl-incf requirement-index)
-               (setq actions-since-progress 0))
+               (setq actions-since-progress 0 declined-actions 0))
               ('skip
                (push next-suggestion-index completed-suggestions)
                (push (format "Skipped route suggestion: %S" next-suggestion) history))
@@ -3627,7 +3675,7 @@ from chat without exposing execution tools."
                (push (format "Verify %S: confidence %s" (cadr check) confidence)
                      history)
                (cl-incf check-index)
-               (setq actions-since-progress 0)
+               (setq actions-since-progress 0 declined-actions 0)
                (when (= check-index (length checks))
                  (cl-incf stage-index)
                  (setq check-index 0 completed-suggestions nil

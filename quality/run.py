@@ -28,6 +28,8 @@ parser.add_argument("--repeats", type=int, default=1)
 parser.add_argument("--case", type=int, action="append", help="Case number, 1..16")
 parser.add_argument("--reasoning", action="store_true")
 parser.add_argument("--free", action="store_true", help="Free decision actions")
+parser.add_argument("--guard-actions", action="store_true",
+                    help="Independently check free action proposals")
 parser.add_argument("--routing", choices=["throughput", "latency"],
                     default="throughput")
 parser.add_argument("--model", default="google/gemma-4-31b-it")
@@ -87,6 +89,8 @@ for repeat in range(1, args.repeats + 1):
             env["LLM_TEST_QUALITY_EKG_DIRECTORY"] = str(args.ekg_directory.resolve())
         if args.free:
             env["LLM_TEST_QUALITY_FREE"] = "true"
+        if args.guard_actions:
+            env["LLM_TEST_QUALITY_GUARD_ACTIONS"] = "true"
         if args.reasoning:
             env["LLM_TEST_QUALITY_REASONING"] = "true"
         started = time.monotonic()
@@ -116,6 +120,7 @@ for repeat in range(1, args.repeats + 1):
                       revision=revision, source_hash=source_hash,
                       model=args.model, reasoning=args.reasoning, routing=args.routing,
                       free=args.free,
+                      guard_actions=args.guard_actions,
                       emacs_version=emacs_version)
         logs = re.findall(r"^llm-test debug log: (.*)$", trace, re.MULTILINE)
         if logs:

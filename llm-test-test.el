@@ -910,6 +910,47 @@ function concatenates them into a single string."
                                       (verify "Complete" "Check" nil)))))))))
     (should (= waits 3))))
 
+(ert-deftest llm-test-action-check-defers-an-edit-until-navigation ()
+  "A rejected edit changes no UI and is offered again after its target changes."
+  (let ((llm-test-free-check-actions t) (llm-test-decision-max-actions 5)
+        (first nil) (edited nil) (checks 0))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_)
+                 (format "{\"selected-window\":{\"number\":0},\"windows\":[{\"number\":0,\"point-line-text\":%S}]}"
+                         (if first "First" "Second"))))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ action)
+                 (if (eq (car action) 'key) (setq first t)
+                   (should first) (setq edited t)) "Done"))
+              ((symbol-function 'llm-decide)
+               (lambda (_ questions _)
+                 (if (eq (llm-question-name (car questions)) 'appropriate)
+                     (progn
+                       (cl-incf checks)
+                       (list (cons 'appropriate
+                                   (make-llm-decision-bool
+                                    :confidence (if (= checks 1) 0.05 0.95)))))
+                   (list
+                    (cons 'work (make-llm-decision-bool
+                                 :confidence (if edited 0.95 0.05)))
+                    (cons 'supported (make-llm-decision-bool :confidence 0.95))
+                    (cons 'contradicted (make-llm-decision-bool :confidence 0.05))
+                    (cons 'action (make-llm-decision-choice
+                                   :choice 'a0 :confidence 0.95)))))))
+      (should (llm-test-result-passed-p
+               (llm-test--run-free-decision-test
+                nil nil "" "Demote First, then verify the edit."
+                '(:instructions "Edit First"
+                  :stages ((:goal "First demoted" :requirements nil
+                            :actions ((command org-demote-subtree "Demote First" nil "buffer")
+                                      (key "C-n" "Navigate to First" nil "buffer")
+                                      (verify "First demoted" "Check" nil)))))))))
+    (should edited)
+    (should (= checks 3))))
+
 (ert-deftest llm-test-frame-includes-visible-line-prefixes ()
   "Display-only hierarchy indentation is visible without changing stored text."
   (let ((info (llm-test--start-emacs)))

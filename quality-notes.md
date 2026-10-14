@@ -468,3 +468,17 @@ placement/edit state, and avoid reviewing a ready assertion merely because
 its route was long. Prediction: recover prior core reliability and improve
 insertion with no false passes. This is a general policy calibration, not a
 fixture-specific key sequence or hidden-state predicate.
+
+## A10: optional independent action check using TypeSafe
+
+A9's first subtree attempt still edited the wrong item. Before executing a
+chosen free action, a second TypeSafe question can check that ONE proposal's
+actual binding, selected UI, current cursor row and prompt against original
+work. This uses no chat tool, no hidden application state and no fixed key
+script. A declined proposal never executes and is suppressed only in that
+unchanged frame; after three declines, the existing bounded review can propose
+recovery. Keep this optional while measuring the added latency. Regression:
+a wrong-target edit is rejected, navigation executes, then the edit is offered
+and accepted on the right target. Prediction: wrong-row mutations fall, with
+less than five seconds median added decision time and no false passes. Run
+the same known-failure/negative/EKG pilot with --guard-actions before adopting.
