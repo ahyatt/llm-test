@@ -205,3 +205,22 @@ is a key action, not an inserted newline. Prediction: retain the six recovered
 Fido/tag successes and make both negative and runtime-token attempts correct,
 for at least 8/10 with zero false passes. Repeat the same pilot with frozen
 source before testing window focus.
+
+A1b retained pilot: original-work readiness rejected both deliberately false
+assertions only after their requested TODO transitions, but exposed incorrect
+temporal paraphrases in the Fido plans. Their original early-prompt checks were
+grouped with later completion, and the current-state paraphrase was judged
+false after the prompt had correctly closed. Keep this as a quality failure;
+provider requests completed normally.
+
+## A1c: original temporal assertions stay authoritative
+
+Hypothesis: preserve the difference between an earlier transient observation
+and a final postcondition. Planner guidance should split explicitly checked
+phases, and decision judgments must use the original temporal meaning over
+paraphrased checks. Recorded earlier frames may prove earlier events; they may
+never prove a post-edit assertion from pre-edit state. This general rule applies
+to completion, prompts, search and asynchronous UI, without fixture-specific
+instructions. Original work and actual named operations still gate judgments.
+Repeat the same ten-attempt pilot; target at least 8/10, no false passes. Window
+focus remains deferred until this variant has been measured independently.

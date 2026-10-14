@@ -1659,6 +1659,10 @@ ordering dependency, literal constraint and assertion, including false assertion
 Checks contain only originally requested assertions. Do not add checks for
 anticipated prompts, navigation, decoration or invented intermediate states.
 Keep explicitly checked intermediate outcomes before subsequent mutations.
+Each check preserves its ORIGINAL temporal meaning: whether something became
+true earlier versus whether it is true at the final outcome. Prefer a separate
+goal when the original explicitly checks a transient state before later input.
+Never paraphrase an earlier event as an unconditional current-state assertion.
 A setup or work-only goal has checks=[]; its original requested work still
 needs actual completion evidence before proceeding.
 
@@ -3216,7 +3220,7 @@ from chat without exposing execution tools."
                              :instructions
                              (if pending-requirement
                                  "Judge ONLY the CURRENT pending prerequisite using actual actions, native invocation events, and current or recorded frames. Complete means its original requested work has happened; it does not pass or fail a test assertion. Previously visible prompts and input need not remain visible after completion. A reply can be complete after its prompt closes: use the recorded typing, confirmation, and resulting UI as evidence. Do not judge the locked or absent assertion. Continue only when that prerequisite work or its evidence is still missing."
-                             "Judge ONLY the CURRENT assertion and CURRENT goal using the ACTUAL execution ledger and current or recorded observations. A visibly true goal is not complete when its explicitly requested runtime operations are missing. Already-provided startup facts are preconditions, not extra work to repeat or rediscover. Later goals do not need to be completed before this intermediate assertion; do not perform later-goal operations while checking it. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction AFTER the intended required actions have actually completed. Selecting the wrong navigation target is an unfinished operation, not a completed selection of the requested target: Continue and recover. A missing positive outcome while permitted work or recovery remains is Continue. Preserve deliberately false assertions after their correct operations; do not edit text to force them true. Suggested operations may be replaced by equivalent user actions, but every explicitly requested operation must happen. Never change a false assertion to make it pass. When a pending observed prerequisite is shown, judge ONLY that positive prerequisite outcome; complete acknowledges it, not the original assertion."))))
+                             "Judge ONLY the CURRENT assertion and CURRENT goal using the ACTUAL execution ledger and current or recorded observations. The ORIGINAL assertion and its temporal scope are authoritative over a planner paraphrase. For an original check of an earlier transient phase, use its recorded frame at that point even if the UI subsequently changed. Final postconditions use the current frame AFTER their operations, never the initial or intermediate state. Do not repeat an operation to recreate a past check and never use a pre-edit frame to pass a post-edit assertion. A visibly true goal is not complete when its explicitly requested runtime operations are missing. Already-provided startup facts are preconditions, not extra work to repeat or rediscover. Later goals do not need to be completed before this intermediate assertion; do not perform later-goal operations while checking it. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction AFTER the intended required actions have actually completed. Selecting the wrong navigation target is an unfinished operation, not a completed selection of the requested target: Continue and recover. A missing positive outcome while permitted work or recovery remains is Continue. Preserve deliberately false assertions after their correct operations; do not edit text to force them true. Suggested operations may be replaced by equivalent user actions, but every explicitly requested operation must happen. Never change a false assertion to make it pass. When a pending observed prerequisite is shown, judge ONLY that positive prerequisite outcome; complete acknowledges it, not the original assertion."))))
                     (list (make-llm-question-choice
                            :name 'action :choices choices
                            :instructions
@@ -3244,7 +3248,7 @@ from chat without exposing execution tools."
                             llm-test-decision-min-confidence)))
             (llm-test--log "[Free decision context %d]\n%s" step context)
             (llm-test--log "[Free decision choices] %S" choices)
-            (llm-test--log "[Original work ready] %S" work-ready)
+            (llm-test--log "[Original work ready] %S; answer: %S" work-ready work)
             (llm-test--log "[Free decision %d] %s (%s)" step choice confidence)
             (when (or (not (or (assq choice choices) (and (assq choice verdict-choices)
                                                           (memq choice '(complete verify fail))
