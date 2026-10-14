@@ -398,3 +398,18 @@ separately. Independent database checks require actual saved TODO children and
 correct root ordering. Prediction: focused insertion remains correct and the
 full integration succeeds twice without tool-chat fallback. Inner application
 calls are distinct from the outer controller's planner/review counters.
+
+## A5: separate assertion evidence from next-action preferences
+
+A3f remained 2/4: one correct saved task stopped on an uncertain final check;
+one accepted a wrong level at Boolean confidence 0.51, then wandered. A4's
+first async attempt created a real plan but exhausted its action budget after
+misplacing the celebration. Preserve these as controller quality failures.
+Ask independent Boolean questions for direct support and direct contradiction
+of the current immutable assertion. Only strong support without contradiction,
+or strong contradiction without support, yields a verdict. Original-work and
+native invocation gates still apply; unknown/conflicting evidence does not
+pass. Require the same 0.8 evidence boundary before accepting a prompt or
+selection, instead of treating a bare majority as ready. Prediction: final
+checks stop less often and wrong placements are not accepted. Test the negative
+control, Fido, tags/deadline, runtime token and both focused EKG flows twice.

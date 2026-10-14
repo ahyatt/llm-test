@@ -98,6 +98,12 @@ Planned actions are suggestions.  Native UI bindings are added dynamically."
   :type 'boolean
   :group 'llm-test)
 
+(defcustom llm-test-free-evidence-threshold 0.8
+  "Minimum Boolean evidence for free assertion verdicts and UI acceptance.
+Missing or ambiguous evidence permits further observation or recovery."
+  :type 'number
+  :group 'llm-test)
+
 (defcustom llm-test-decision-max-extensions 2
   "Maximum requests to chat for missing decision actions during a test."
   :type 'natnum
@@ -3063,6 +3069,20 @@ HISTORY is newest first.  Full snapshots remain in debug logs."
         (push entry kept)))
     (mapconcat #'identity kept "\n")))
 
+(defun llm-test--free-evidence-verdict (supported contradicted)
+  "Derive a verdict from independent SUPPORTED and CONTRADICTED judgments.
+Neither missing evidence nor two conflicting positive judgments is a verdict."
+  (when (and (llm-decision-bool-p supported)
+             (llm-decision-bool-p contradicted))
+    (let ((yes (llm-decision-bool-confidence supported))
+          (no (llm-decision-bool-confidence contradicted))
+          (threshold llm-test-free-evidence-threshold))
+      (cond
+       ((and (>= yes threshold) (<= no (- 1 threshold)))
+        (make-llm-decision-choice :choice 'verify :confidence yes))
+       ((and (>= no threshold) (<= yes (- 1 threshold)))
+        (make-llm-decision-choice :choice 'fail :confidence no))))))
+
 (defun llm-test--free-action-catalog (emacs-info stage pool frame)
   "Combine STAGE suggestions, POOL inputs and FRAME bindings in EMACS-INFO."
   (let* ((reader (alist-get 'input-request frame))
@@ -3400,6 +3420,20 @@ from chat without exposing execution tools."
                         "Every originally requested operation for this goal has completed with actual evidence."
                         :false-description
                         "An original operation is still missing; continue acting even if its assertion currently appears true.")))
+                    (when (and verdict-choices (not pending-requirement))
+                      (list
+                       (make-llm-question-bool
+                        :name 'supported
+                        :instructions
+                        "Is the CURRENT original assertion supported by direct visible evidence? Judge assertion truth only, not action readiness or future goals. Use the CURRENT frame for final postconditions after their operations; use the appropriate recorded phase for a cited earlier transient check. Missing evidence is not support."
+                        :true-description "Direct UI evidence supports the original assertion."
+                        :false-description "The assertion is false or its evidence is missing.")
+                       (make-llm-question-bool
+                        :name 'contradicted
+                        :instructions
+                        "Does direct visible evidence CONTRADICT the CURRENT original assertion? Judge assertion truth only, not missing operations or future goals. An absent observation or unfinished operation is not a contradiction. Respect the original assertion's temporal phase."
+                        :true-description "Direct UI evidence contradicts the assertion."
+                        :false-description "There is no direct visible contradiction.")))
                     (when verdict-choices
                       (list (make-llm-question-choice
                              :name 'verdict
@@ -3413,7 +3447,12 @@ from chat without exposing execution tools."
                            :instructions
                            "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Use the NEXT SUGGESTED operation ONLY when its actual binding, effect and current target agree with the observed UI. Descriptions are guesses, not proof of preconditions. Discard advice that claims buffer-cursor movement controls a different active UI selection. Before confirming a placement, selection or edit, inspect the actual preview/target and choose the active controls that change it. You may choose any alternative for exploration or recovery. Suggestions and planner advice are revisable; only original operations and assertions constrain completion. Discard incorrect input channels and intermediate-state guesses when the actual UI differs. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. Before a row-, heading-, or selection-dependent command, compare point-line-text with the requested target. Navigate when the cursor is on another item; do not activate the wrong row. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing. When an explicit command/key or original work-only goal is pending, complete it first; the original assertion is locked. Other planner advice is not a prerequisite. Complete it through real actions, not by skipping route guidance.")))
                    context))
-                 (verdict (alist-get 'verdict answers))
+                 (verdict
+                  (if (and (not pending-requirement)
+                           (assq 'supported answers) (assq 'contradicted answers))
+                      (llm-test--free-evidence-verdict
+                       (alist-get 'supported answers) (alist-get 'contradicted answers))
+                    (alist-get 'verdict answers)))
                  (work (alist-get 'work answers))
                  (work-ready
                   (or pending-requirement
@@ -3443,8 +3482,9 @@ from chat without exposing execution tools."
                         (nth (string-to-number (substring (symbol-name choice) 1))
                              catalog) frame)
                        (not (and (llm-decision-bool-p (alist-get 'confirmation answers))
-                                 (> (llm-decision-bool-confidence
-                                     (alist-get 'confirmation answers)) 0.5))))
+                                 (>= (llm-decision-bool-confidence
+                                      (alist-get 'confirmation answers))
+                                     llm-test-free-evidence-threshold))))
               (let* ((controls (alist-get 'selection-controls frame))
                      (alternatives
                       (seq-remove

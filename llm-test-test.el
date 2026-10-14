@@ -496,7 +496,7 @@ function concatenates them into a single string."
             ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
             ((symbol-function 'llm-decide)
              (lambda (_ questions context)
-               (should (= (length questions) 3))
+               (should (= (length questions) 5))
                (should (string-match-p "Planner advice (revisable" context))
                (should-not (string-match-p "assertion (LOCKED" context))
                (list (cons 'work (make-llm-decision-bool :confidence 0.95))
@@ -543,7 +543,7 @@ function concatenates them into a single string."
                      (progn
                        (should (= (length questions) 1))
                        (should (string-match-p "assertion (LOCKED" context)))
-                   (should (= (length questions) 3)))
+                   (should (= (length questions) 5)))
                  ;; Deliberately return an unoffered verdict.  It must be ignored.
                  (list (cons 'work (make-llm-decision-bool :confidence 0.95))
                        (cons 'verdict
@@ -730,9 +730,10 @@ function concatenates them into a single string."
                (lambda (_ action) (setq executed (cadr action)) "done"))
               ((symbol-function 'llm-decide)
                (lambda (_ questions _)
-                 (should (= (length questions) 3))
+                 (should (= (length questions) 5))
                  (should (llm-question-bool-p (car questions)))
-                 (should (seq-every-p #'llm-question-choice-p (cdr questions)))
+                 (should (seq-every-p #'llm-question-bool-p (seq-take questions 3)))
+                 (should (seq-every-p #'llm-question-choice-p (seq-drop questions 3)))
                  (list (cons 'work (make-llm-decision-bool :confidence (if executed 0.95 0.05)))
                        (cons 'verdict
                              (make-llm-decision-choice
@@ -848,6 +849,20 @@ function concatenates them into a single string."
              (prin1-to-string
               (llm-test--free-observation
                '((windows ((header-line . "Agent Running"))))))))))
+
+(ert-deftest llm-test-evidence-verdict-requires-support-without-contradiction ()
+  "Unknown, conflicting and missing evidence cannot produce a verdict."
+  (let ((yes (make-llm-decision-bool :confidence 0.95))
+        (no (make-llm-decision-bool :confidence 0.05))
+        (unknown (make-llm-decision-bool :confidence 0.5)))
+    (should (eq 'verify (llm-decision-choice-choice
+                        (llm-test--free-evidence-verdict yes no))))
+    (should (eq 'fail (llm-decision-choice-choice
+                      (llm-test--free-evidence-verdict no yes))))
+    (should-not (llm-test--free-evidence-verdict yes yes))
+    (should-not (llm-test--free-evidence-verdict no no))
+    (should-not (llm-test--free-evidence-verdict unknown no))
+    (should-not (llm-test--free-evidence-verdict yes nil))))
 
 (ert-deftest llm-test-frame-includes-visible-line-prefixes ()
   "Display-only hierarchy indentation is visible without changing stored text."
