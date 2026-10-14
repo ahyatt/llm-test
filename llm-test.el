@@ -535,12 +535,14 @@ The YAML should contain a single group document with keys:
              :input-request llm-test--input-request
              :pending-display llm-test--pending-display
              :selection-active
-             (if (and (not (bound-and-true-p isearch-mode))
+             (with-current-buffer (window-buffer (selected-window))
+              (if (and (not (bound-and-true-p isearch-mode))
                       (not llm-test--input-request)
                       (or overriding-local-map overriding-terminal-local-map))
-                 t json-false)
+                 t json-false))
              :selection-controls
-             (let ((controls (make-hash-table :test 'equal))
+             (with-current-buffer (window-buffer (selected-window))
+              (let ((controls (make-hash-table :test 'equal))
                    (map (or overriding-terminal-local-map overriding-local-map)))
                (when (and map (not (bound-and-true-p isearch-mode)))
                  (map-keymap
@@ -549,7 +551,7 @@ The YAML should contain a single group document with keys:
                       (puthash (key-description (vector event))
                                (symbol-name command) controls)))
                   map))
-               controls)
+               controls))
              :key-bindings
              (let ((bindings (make-hash-table :test 'equal)))
                (dolist (key (unless llm-test--input-request
@@ -2957,7 +2959,8 @@ same native validation as catalog extensions; assertions remain immutable."
         (error "Invalid progress review"))
       (when (and (equal status "complete-prerequisite")
                  (not (eq (car pending) 'observed)))
-        (error "Progress review cannot bypass native facts or judge assertions"))
+        ;; An out-of-scope positive claim is evidence, never permission.
+        (setq status "reconsider"))
       (when (and (not (equal status "recover")) items)
         (error "Completed/stopped reviews cannot propose execution"))
       (let ((accepted (llm-test--validated-catalog-actions emacs-info reference items)))
@@ -2969,6 +2972,9 @@ same native validation as catalog extensions; assertions remain immutable."
   "Whether ACTION's declared input context agrees with FRAME."
   (let ((active (alist-get 'active (alist-get 'minibuffer frame)))
         (reader (alist-get 'input-request frame))
+        (selection (and (alist-get 'selection-active frame)
+                        (not (alist-get 'active (alist-get 'minibuffer frame)))))
+        (controls (alist-get 'selection-controls frame))
         (window (seq-find
                  (lambda (window)
                    (equal (alist-get 'number window)
@@ -2985,16 +2991,22 @@ same native validation as catalog extensions; assertions remain immutable."
                     (equal (nth 5 action) (alist-get 'buffer w))))
              (append (alist-get 'windows frame) nil))))
       ('minibuffer-input active)
-      ('command (not (or active reader)))
+      ('command (and (not (or active reader))
+                     (or (not selection)
+                         (member (symbol-name (cadr action))
+                                 (mapcar #'cdr controls)))))
       ('buffer-input
-       (and (not (or active reader))
+       (and (not (or active reader selection))
             (or (not (alist-get 'read-only window))
                 (alist-get 'isearch-active frame))))
-      ('key (pcase (nth 4 action)
+      ('key (and (or (not selection)
+                     (alist-get (intern (cadr action)) controls)
+                     (member (cadr action) '("C-g" "C-h b" "C-h m")))
+                 (pcase (nth 4 action)
               ("buffer" (not (or active reader)))
               ("minibuffer" active)
               ("key-prompt" reader)
-              (_ (not reader)))))))
+              (_ (not reader))))))))
 
 (defun llm-test--free-action-label (action frame)
   "Describe ACTION's actual execution semantics in FRAME."
@@ -3030,6 +3042,18 @@ same native validation as catalog extensions; assertions remain immutable."
                 (equal (symbol-name (cadr action))
                        (or (alist-get 'RET (alist-get 'selection-controls frame))
                            (alist-get 'RET (alist-get 'key-bindings frame))))))))
+
+(defun llm-test--free-history-context (history)
+  "Render HISTORY with bounded ordinary snapshots and complete event evidence.
+HISTORY is newest first.  Full snapshots remain in debug logs."
+  (let ((snapshots 0) kept)
+    (dolist (entry history)
+      (when (or (not (and (string-prefix-p "Milestone " entry)
+                         (string-match-p
+                          "^Milestone [0-9]+ observed visible state:" entry)))
+                (<= (cl-incf snapshots) 8))
+        (push entry kept)))
+    (mapconcat #'identity kept "\n")))
 
 (defun llm-test--free-action-catalog (emacs-info stage pool frame)
   "Combine STAGE suggestions, POOL inputs and FRAME bindings in EMACS-INFO."
@@ -3189,7 +3213,7 @@ from chat without exposing execution tools."
          (completed-suggestions nil) (requirement-index 0)
          (last-action nil) (input-seen nil) (command-sequence 0)
          (history nil) (executed nil) (seen nil) (last-observation nil)
-         (last-state nil) (result nil)
+         (last-state nil) (result nil) (last-input-state nil)
          (work-proof nil)
          (print-escape-newlines t))
     (llm-test--eval-in-emacs
@@ -3289,6 +3313,10 @@ from chat without exposing execution tools."
              (next-suggestion (and next-suggestion-index
                                    (nth next-suggestion-index suggested)))
              (observation (llm-test--free-observation frame))
+             (input-state (list (alist-get 'minibuffer frame)
+                                (alist-get 'selection-active frame)
+                                (mapcar (lambda (w) (alist-get 'header-line w))
+                                        (append (alist-get 'windows frame) nil))))
              (catalog (llm-test--free-action-catalog
                        emacs-info stage pool frame))
              (catalog
@@ -3321,6 +3349,9 @@ from chat without exposing execution tools."
           (unless (equal observation last-observation)
             (push (format "Milestone %d observed visible state: %S"
                           (1+ stage-index) observation) history))
+          (unless (equal input-state last-input-state)
+            (push (format "UI input/status transition: %S" input-state) history))
+          (setq last-input-state input-state)
           (setq last-observation observation last-state state last-action nil)
           (let* ((context
                   (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations with ACTUAL execution counts (alternatives, not a fixed script):\n%s\nPast EXECUTED actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nExplicit operations and work-only goal evidence: %S\nPlanner advice (revisable, never a completion checklist): %S\nCompleted prerequisites: %d/%d\nCURRENT pending prerequisite: %S\nCURRENT assertion%s: %s\nAuthoritative original source for this assertion:\n%s\nNEXT SUGGESTED operation (guidance, not a restriction): %S\nCURRENT frame:\n%s"
@@ -3328,7 +3359,7 @@ from chat without exposing execution tools."
                           (plist-get plan :instructions)
                           (llm-test--free-operation-ledger
                            (plist-get stage :actions) executed)
-                          (mapconcat #'identity (reverse history) "\n")
+                          (llm-test--free-history-context history)
                           (1+ stage-index) (length stages) (plist-get stage :goal)
                           requirements advice requirement-index (length requirements) pending-requirement
                           (if pending-requirement " (LOCKED until prerequisites complete)" "")
@@ -3529,7 +3560,9 @@ from chat without exposing execution tools."
                                   (memq (car action) '(buffer-input minibuffer-input)))
                          (setq input-seen t))
                        (push (seq-take action 2) executed)
-                       (push (format "Action %S => %s" action outcome) history)
+                       (push (format "Action %S at selected UI %S => %s"
+                                     action (alist-get 'selected-window frame) outcome)
+                             history)
                        (llm-test--log "[Free decision action] %S => %s" action outcome)
                        (sit-for 0.1))
                    (error (push (format "Execution error: %s"

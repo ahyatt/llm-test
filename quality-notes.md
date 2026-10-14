@@ -347,3 +347,23 @@ work, or stop, leaving no valid response for a supported outcome with an
 uncertain terminal decision. Work acknowledgement stays scoped to the original
 source prefix and unchanged observation. Repeat the corrected complete EKG
 batch after fixture startup, with no model/provider changes.
+
+A3d retained batch: 2/4 correct. One other task was saved correctly but its
+review made an out-of-scope completion claim, and one placement loop exceeded
+the decision provider context limit. The context-limit error is an architecture
+failure, not a connection or monthly-quota error.
+
+## A3e: interaction-scoped choices and bounded visual history
+
+An active overriding selection map scopes body commands/keys to its public
+controls, cancellation/help and visible focus. Literal body typing is disabled
+there; minibuffer and search data channels remain distinct. This prevents
+ordinary buffer-cursor movement from being presented as widget placement.
+Keep all action, judgment and input/status-transition records, but only the
+eight latest ordinary visual snapshots in model context. Full snapshots remain
+in debug logs; closed prompt/input evidence remains in the transition ledger.
+A reviewer completion claim outside an observed-work scope is downgraded to
+non-binding reconsideration, never permission to pass or bypass an invocation.
+Regression coverage checks active-control filtering and event preservation.
+Repeat the complete focused EKG batch with no change to its assertions or
+persistent-state oracles, then rerun the core suite.

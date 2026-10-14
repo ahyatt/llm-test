@@ -384,7 +384,9 @@ function concatenates them into a single string."
                   nil nil "History" '(observed "Reply confirmed")) :status)
                 'complete-prerequisite))
     (dolist (pending '(nil (selected-buffer "work") (command "text-mode")))
-      (should-error (llm-test--review-decision-progress nil nil "History" pending)))))
+      (should (eq (plist-get (llm-test--review-decision-progress
+                             nil nil "History" pending) :status)
+                  'reconsider)))))
 
 (ert-deftest llm-test-progress-review-rejects-elisp-recovery ()
   "The additional chat path cannot supply an evaluation operation."
@@ -793,6 +795,37 @@ function concatenates them into a single string."
                                 (llm-test--free-action-label (car catalog) frame))))
       (setf (alist-get 'minibuffer frame) '((active . t)))
       (should-not (llm-test--free-action-catalog nil nil nil frame)))))
+
+(ert-deftest llm-test-selection-uses-its-active-controls ()
+  "A widget's active map scopes movement and disallows pasted body text."
+  (let ((frame '((selection-active . t)
+                 (selection-controls (n . "widget-next")
+                                     (RET . "widget-confirm"))
+                 (selected-window (number . 0) (buffer . "widget")))))
+    (should (llm-test--free-action-applicable-p
+             '(key "n" "Move selection" nil "buffer") frame))
+    (should-not (llm-test--free-action-applicable-p
+                 '(key "C-n" "Guessed selection movement" nil "buffer") frame))
+    (should-not (llm-test--free-action-applicable-p
+                 '(buffer-input "Title" "Paste" nil "buffer") frame))
+    (should (llm-test--free-action-applicable-p
+             '(key "C-g" "Cancel" nil "buffer") frame))))
+
+(ert-deftest llm-test-history-bounds-snapshots-preserves-events ()
+  "Older visual snapshots may be omitted, while action and phase proof remains."
+  (let* ((history (append
+                   (cl-loop for i from 12 downto 1
+                            collect (format "Milestone %d observed visible state: old" i))
+                   '("Action (key RET) => done"
+                     "UI input/status transition: prompt closed"
+                     "Verify original assertion")))
+         (context (llm-test--free-history-context history)))
+    (should (= 8 (length (seq-filter
+                         (lambda (line) (string-prefix-p "Milestone " line))
+                         (split-string context "\n")))))
+    (should (string-match-p "Action (key RET)" context))
+    (should (string-match-p "prompt closed" context))
+    (should (string-match-p "Verify original assertion" context))))
 
 (ert-deftest llm-test-frame-includes-visible-line-prefixes ()
   "Display-only hierarchy indentation is visible without changing stored text."
