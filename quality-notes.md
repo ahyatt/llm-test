@@ -413,3 +413,15 @@ pass. Require the same 0.8 evidence boundary before accepting a prompt or
 selection, instead of treating a bare majority as ready. Prediction: final
 checks stop less often and wrong placements are not accepted. Test the negative
 control, Fido, tags/deadline, runtime token and both focused EKG flows twice.
+
+## A6: planned waits belong to asynchronous goals
+
+A4 completed 0/2: one misplaced its sibling after genuine plan creation; the
+other hit the harness deadline. These are not transport or monthly-limit
+failures. The ubiquitous wait choice also slowed unrelated A5 editing flows.
+Make wait a validated free-plan/catalog operation (fixed value 3) offered only
+by asynchronous goal proposals, rather than injecting it into every UI state.
+A regression verifies repeated waits survive unchanged frames without repeating
+work. Prediction: ordinary operations recover their earlier latency, while
+asynchronous planning retains an explicit observation option. Frozen A5 runs
+remain unchanged and finish before comparison with the new policy.

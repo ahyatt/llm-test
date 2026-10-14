@@ -864,6 +864,38 @@ function concatenates them into a single string."
     (should-not (llm-test--free-evidence-verdict unknown no))
     (should-not (llm-test--free-evidence-verdict yes nil))))
 
+(ert-deftest llm-test-planned-waits-repeat-without-reissuing-work ()
+  "An unchanged async frame may be observed repeatedly with a planned wait."
+  (let ((waits 0) (llm-test-decision-max-actions 5))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'llm-test--decision-frame) (lambda (_) "{}"))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ action)
+                 (should (equal (seq-take action 2) '(wait 3)))
+                 (cl-incf waits) "Waited"))
+              ((symbol-function 'llm-decide)
+               (lambda (_ questions _)
+                 (when (< waits 3)
+                   (should (assq 'a0 (llm-question-choice-choices
+                                     (car (last questions))))))
+                 (list
+                  (cons 'work (make-llm-decision-bool
+                               :confidence (if (= waits 3) 0.95 0.05)))
+                  (cons 'supported (make-llm-decision-bool :confidence 0.95))
+                  (cons 'contradicted (make-llm-decision-bool :confidence 0.05))
+                  (cons 'action (make-llm-decision-choice
+                                 :choice 'a0 :confidence 0.95))))))
+      (should (llm-test-result-passed-p
+               (llm-test--run-free-decision-test
+                nil nil "" "Wait for the job. Verify completion."
+                '(:instructions "Observe job"
+                  :stages ((:goal "Completed job" :requirements nil
+                            :actions ((wait 3 "Observe" nil "buffer")
+                                      (verify "Complete" "Check" nil)))))))))
+    (should (= waits 3))))
+
 (ert-deftest llm-test-frame-includes-visible-line-prefixes ()
   "Display-only hierarchy indentation is visible without changing stored text."
   (let ((info (llm-test--start-emacs)))

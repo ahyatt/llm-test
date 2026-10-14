@@ -1463,7 +1463,7 @@ OPERATIONS-ONLY allows an internal stage catalog without assertions."
                                  (append '("key" "buffer-input" "minibuffer-input"
                                            "command" "verify" "fail" "judge")
                                          (when llm-test-free-decision-actions
-                                           '("request-input"))))
+                                           '("request-input" "wait"))))
 			 (stringp value) (< 0 (length value) 4001)
 			 (stringp description) (< 0 (length description) 501)
 			 (or (not (equal kind "command"))
@@ -1473,6 +1473,10 @@ OPERATIONS-ONLY allows an internal stage catalog without assertions."
               (error "Invalid planned action: %S" item))
             (when (equal kind "key")
               (setq value (llm-test--canonical-key value)))
+            (when (equal kind "wait")
+              (unless (equal value "3")
+                (error "Observation waits must have value 3"))
+              (setq value 3))
             (push (list (intern kind)
 			(if (equal kind "command") (intern value) value)
 			description) actions)))
@@ -1863,7 +1867,7 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                                       :items))
                    (kind (plist-get (plist-get action :properties) :kind)))
               (setf (plist-get kind :enum)
-                    ["command" "key" "input" "request-input"])
+                    ["command" "key" "input" "request-input" "wait"])
               (setf (plist-get (plist-get stage :properties) :requirements)
                     '(:type "array" :maxItems 12
                             :items
@@ -2005,6 +2009,9 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
             (when llm-test-free-decision-actions
               (concat
                " This run supports free decision exploration and runtime "
+               "observation waits: kind=wait, value=\"3\", context=buffer. "
+               "Offer a wait only in goals that involve a real asynchronous "
+               "operation, never to repair text or as final verification. "
                "catalog expansion. Stages are ordered goals; their operations "
                "are useful suggestions, not mandatory scripts. For values "
                "known only after a UI opens, use kind=request-input with "
@@ -2791,7 +2798,7 @@ or transient matches."
       (:type "object"
        :properties
        (:kind (:type "string"
-               :enum ["command" "key" "input"])
+               :enum ["command" "key" "input" "wait"])
         :value (:type "string")
         :description (:type "string")
         :context (:type "string"
@@ -2823,6 +2830,8 @@ Only returns proposals: chat never executes operations or changes assertions."
             "description and context. Kinds: command (interactive name without "
             "arguments), key (one Emacs kbd binding), and input (literal text "
             "without an implicit RET; context chooses its channel). Context "
+            "A wait (value=\"3\", context=buffer) observes an actual pending "
+            "asynchronous operation without relaunching it; otherwise omit it. "
             "is buffer, minibuffer, or key-prompt. A command that prompts needs "
             "separate input and confirmation choices. Supply those as well. "
             "Include useful navigation, recovery or help inspection when "
@@ -2866,7 +2875,7 @@ Only returns proposals: chat never executes operations or changes assertions."
         (error "Catalog proposals require 0 to 16 actions"))
       (dolist (item items)
         (unless (and (member (alist-get 'kind item)
-                             '("command" "key" "input" "buffer-input" "minibuffer-input"))
+                             '("command" "key" "input" "buffer-input" "minibuffer-input" "wait"))
                      (member (alist-get 'context item)
                              '("buffer" "minibuffer" "key-prompt")))
           (error "Invalid extension operation or context: %S" item)))
@@ -3092,7 +3101,6 @@ Neither missing evidence nor two conflicting positive judgments is a verdict."
                         (t "buffer")))
          (actions
           (append (plist-get stage :actions) pool
-                  '((wait 3 "Observe asynchronous progress" nil "buffer"))
                   (cl-loop for w in (append (alist-get 'windows frame) nil)
                            collect (list 'focus-window (alist-get 'number w)
                                          "Select this visible window" nil
