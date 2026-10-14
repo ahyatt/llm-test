@@ -196,7 +196,8 @@ function concatenates them into a single string."
               ((symbol-function 'llm-decide)
                (lambda (_ _ _)
                  (cl-incf calls)
-                 (list (cons 'verdict
+                 (list (cons 'work (make-llm-decision-bool :confidence 0.95))
+                       (cons 'verdict
                              (make-llm-decision-choice
                               :choice (if (= calls 1) 'continue 'verify)
                               :confidence 0.95))
@@ -434,10 +435,11 @@ function concatenates them into a single string."
             ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
             ((symbol-function 'llm-decide)
              (lambda (_ questions context)
-               (should (= (length questions) 2))
+               (should (= (length questions) 3))
                (should (string-match-p "Planner advice (revisable" context))
                (should-not (string-match-p "assertion (LOCKED" context))
-               (list (cons 'verdict (make-llm-decision-choice
+               (list (cons 'work (make-llm-decision-bool :confidence 0.95))
+                       (cons 'verdict (make-llm-decision-choice
                                     :choice 'verify :confidence 0.99))))))
     (should (llm-test-result-passed-p
              (llm-test--run-free-decision-test
@@ -480,9 +482,10 @@ function concatenates them into a single string."
                      (progn
                        (should (= (length questions) 1))
                        (should (string-match-p "assertion (LOCKED" context)))
-                   (should (= (length questions) 2)))
+                   (should (= (length questions) 3)))
                  ;; Deliberately return an unoffered verdict.  It must be ignored.
-                 (list (cons 'verdict
+                 (list (cons 'work (make-llm-decision-bool :confidence 0.95))
+                       (cons 'verdict
                              (make-llm-decision-choice
                               :choice 'verify :confidence 0.99))
                        (cons 'action
@@ -519,8 +522,9 @@ function concatenates them into a single string."
                             "NEXT SUGGESTED operation.*(buffer-input" context))
                    (should (assq 'a0
                                  (llm-question-choice-choices
-                                  (cadr questions)))))
-                 (list (cons 'verdict
+                                  (car (last questions))))))
+                 (list (cons 'work (make-llm-decision-bool :confidence 0.95))
+                       (cons 'verdict
                              (make-llm-decision-choice
                               :choice (if (= calls 3) 'verify 'continue)
                               :confidence 0.95))
@@ -611,8 +615,9 @@ function concatenates them into a single string."
                  (when (= calls 2)
                    (should (string-match-p
                             "EXACT literal \"observed-value\""
-                            (cdar (llm-question-choice-choices (cadr questions))))))
-                 (list (cons 'verdict
+                            (cdar (llm-question-choice-choices (car (last questions)))))))
+                 (list (cons 'work (make-llm-decision-bool :confidence 0.95))
+                       (cons 'verdict
                              (make-llm-decision-choice
                               :choice (if typed 'verify 'continue) :confidence 0.95))
                        (cons 'action
@@ -652,8 +657,8 @@ function concatenates them into a single string."
                (llm-test--run-test 'explicit nil ""
                                    (make-llm-test-spec :description "Test")))))))
 
-(ert-deftest llm-test-free-verdict-is-not-followed-by-a-boolean-gate ()
-  "One verdict judges readiness; a second probabilistic gate cannot contradict it."
+(ert-deftest llm-test-free-work-and-assertions-share-one-request ()
+  "Original work gates assertions in the same request, before any pass or fail."
   (let ((executed nil))
     (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
                (lambda (&rest _) nil))
@@ -664,11 +669,13 @@ function concatenates them into a single string."
                (lambda (_ action) (setq executed (cadr action)) "done"))
               ((symbol-function 'llm-decide)
                (lambda (_ questions _)
-                 (should (= (length questions) 2))
-                 (should (seq-every-p #'llm-question-choice-p questions))
-                 (list (cons 'verdict
+                 (should (= (length questions) 3))
+                 (should (llm-question-bool-p (car questions)))
+                 (should (seq-every-p #'llm-question-choice-p (cdr questions)))
+                 (list (cons 'work (make-llm-decision-bool :confidence (if executed 0.95 0.05)))
+                       (cons 'verdict
                              (make-llm-decision-choice
-                              :choice (if executed 'verify 'continue)
+                              :choice 'verify
                               :confidence 0.95))
                        (cons 'action
                              (make-llm-decision-choice :choice 'a0 :confidence 0.95))))))

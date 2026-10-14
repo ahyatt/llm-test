@@ -1683,6 +1683,8 @@ input (exact literal; context buffer or minibuffer), request-input (declare a
 value discoverable only at runtime; never types text). Context is buffer,
 minibuffer or key-prompt. Prompt replies and confirmations are conditional.
 Supply separate input and confirmation choices for commands that prompt.
+Input is data, not a keyboard event: minibuffer confirmation uses kind=key,
+value=RET, never a newline input string. Do not append implicit RET to data.
 Use native help for actual effects and input formats. Describe purpose so the
 decision model can substitute equivalent actions, inspect help, cancel and recover.
 Keep explicit requested bindings exact. Never generate evaluation or file-loading
@@ -3197,6 +3199,16 @@ from chat without exposing execution tools."
                   (llm-decide
                    provider
                    (append
+                    (when (and verdict-choices (not pending-requirement))
+                      (list
+                       (make-llm-question-bool
+                        :name 'work
+                        :instructions
+                        "Have the ORIGINAL requested operations for this CURRENT goal actually completed? Identify the work from original setup/test, not guessed requirements or assertion truth. Use actual action events and observed effects. For a deliberately false assertion the requested transition must still happen before judging it. Initial text already satisfying an assertion does not prove its requested edit happened. Supplied startup facts require no repeated work. A goal that only checks prior work may use the recorded earlier evidence. Ignore incidental route choices and incorrect planner channels; equivalent native actions are allowed unless the original names a specific method."
+                        :true-description
+                        "Every originally requested operation for this goal has completed with actual evidence."
+                        :false-description
+                        "An original operation is still missing; continue acting even if its assertion currently appears true.")))
                     (when verdict-choices
                       (list (make-llm-question-choice
                              :name 'verdict
@@ -3211,8 +3223,13 @@ from chat without exposing execution tools."
                            "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Prefer the NEXT SUGGESTED operation when appropriate, but you are free to choose any alternative when the observed UI requires exploration or recovery, or the purpose is already satisfied. Suggestions and planner advice are revisable; only original operations and assertions constrain completion. Discard incorrect input channels and intermediate-state guesses when the actual UI differs. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. Before a row-, heading-, or selection-dependent command, compare point-line-text with the requested target. Navigate when the cursor is on another item; do not activate the wrong row. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing. When an explicit command/key or original work-only goal is pending, complete it first; the original assertion is locked. Other planner advice is not a prerequisite. Complete it through real actions, not by skipping route guidance.")))
                    context))
                  (verdict (alist-get 'verdict answers))
+                 (work (alist-get 'work answers))
+                 (work-ready
+                  (or pending-requirement
+                      (and (llm-decision-bool-p work)
+                           (>= (llm-decision-bool-confidence work) 0.8))))
                  (answer
-                  (if (and (llm-decision-choice-p verdict)
+                  (if (and work-ready (llm-decision-choice-p verdict)
                            (assq (llm-decision-choice-choice verdict) verdict-choices)
                            (memq (llm-decision-choice-choice verdict) '(complete verify fail))
                            (>= (llm-decision-choice-confidence verdict)
@@ -3227,9 +3244,11 @@ from chat without exposing execution tools."
                             llm-test-decision-min-confidence)))
             (llm-test--log "[Free decision context %d]\n%s" step context)
             (llm-test--log "[Free decision choices] %S" choices)
+            (llm-test--log "[Original work ready] %S" work-ready)
             (llm-test--log "[Free decision %d] %s (%s)" step choice confidence)
             (when (or (not (or (assq choice choices) (and (assq choice verdict-choices)
-                                                          (memq choice '(complete verify fail))))) (not confidence)
+                                                          (memq choice '(complete verify fail))
+                                                          work-ready))) (not confidence)
                                                           (< confidence minimum))
               (setq choice 'extend))
             (when (and (or (memq choice '(stuck fail))

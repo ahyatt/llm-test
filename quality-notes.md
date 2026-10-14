@@ -183,3 +183,25 @@ correct, zero false passes and zero execution fallback, with median under 20 s.
 Window focus is intentionally unchanged in A1 so its effect can be tested
 separately. Full-suite measurements follow the focused pilot. Only complete
 batches without observed transport/quota failures support quality conclusions.
+
+A1 (`adaptive-guidance-pilot`, `945b2c4`): 6/10 correct, median 16.8 s,
+with two false passes. Both Fido workflows and both tags/deadline runs passed,
+but both negative assertions were judged before the requested TODO transition.
+Both token attempts failed; the planner proposed literal newline input as
+minibuffer confirmation, corrupting the otherwise correctly discovered token.
+Keep this failed pilot and do not promote the advisory change alone.
+
+## A1b: original work readiness is distinct from assertion truth
+
+Hypothesis: request an original-work Boolean alongside action and assertion
+choices in the same TypeSafe call. Pass/fail choices are honored only when
+actual original operations have completion evidence; the requested assertion
+may still be false. This is not validation of generated requirements and does
+not make incidental route choices mandatory. Explicit command/key contracts
+retain their native evidence gate. A regression supplies a premature Verify
+with unfinished work and proves the action executes first.
+Restore the general distinction that literal input is data: minibuffer RET
+is a key action, not an inserted newline. Prediction: retain the six recovered
+Fido/tag successes and make both negative and runtime-token attempts correct,
+for at least 8/10 with zero false passes. Repeat the same pilot with frozen
+source before testing window focus.
