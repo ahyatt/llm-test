@@ -499,3 +499,18 @@ that typing progresses, the edit actually runs, then the original false check
 fails. Prediction: the same difficult core/EKG pilot succeeds without deadlocks
 on invented checks. Action checks remain optional, not adopted from A10's weak
 pilot. Evaluate this schema policy with ordinary decisions first.
+
+## A12: assertion phases and a shared planned-action catalog
+
+A11's first batch half completed 5/8, including both focused EKG insertions,
+but the subtree edit and the asynchronous test still stopped. Inspection found
+that free planning uses its own prompt constant: the role/wait explanations
+added to the common prompt were overridden. Correct the actual free prompt.
+Use one work goal per ORIGINAL assertion phase; changing an editing target
+alone must not split a final assertion across partial goals. Make all planned
+operations available throughout free execution, with their actual occurrence
+counts. This lets decisions complete missing original work even when an early
+route boundary is wrong. Assertions, temporal source scopes, typed invocation
+contracts and actual input contexts remain binding. Prediction: remove partial
+goal deadlocks without introducing false passes. First repeat the known-failure,
+negative and EKG pilot without the optional independent action checker.

@@ -325,7 +325,12 @@ The YAML should contain a single group document with keys:
          (kill-ring-yank-pointer kill-ring)
          (interprogram-paste-function nil)
          (interprogram-cut-function nil))
-    (execute-kbd-macro (vector 25))))
+    (execute-kbd-macro (vector 25)))
+  (when (and (active-minibuffer-window)
+             (bound-and-true-p icomplete-mode)
+             (fboundp 'icomplete-exhibit))
+    (with-current-buffer (window-buffer (active-minibuffer-window))
+      (icomplete-exhibit))))
 
 (defun llm-test--plain-string (value)
   (cond
@@ -1461,6 +1466,13 @@ OPERATIONS-ONLY allows an internal stage catalog without assertions."
                   ("minibuffer" (setq kind "minibuffer-input"))
                   (_ (when (equal kind "input")
                        (error "Input requires a buffer or minibuffer channel"))))))
+            (when (and (equal kind "minibuffer-input") (stringp value))
+              ;; Minibuffer replies are single-line data confirmed separately
+              ;; with RET; trailing newlines pasted into a minibuffer corrupt
+              ;; completion and value parsing.
+              (setq value (replace-regexp-in-string "[\r\n]+\\'" "" value))
+              (when (string-empty-p value)
+                (error "Minibuffer input must contain non-newline text; use key RET to confirm")))
             ;; A key such as M-< is occasionally mislabeled as a command.
             ;; Only convert a real safe native binding, never arbitrary text.
             (when (and (equal kind "command") (stringp value)
@@ -1568,7 +1580,10 @@ Load mode definitions without enabling modes or changing test buffers."
                      (map-keymap
                       (lambda (event binding)
                         (when (and (or (integerp event) (symbolp event))
-                                   (symbolp binding) (commandp binding))
+                                   (symbolp binding) (commandp binding)
+                                   (not (string-match-p
+                                         "\\`\\(?:\\(?:pp-\\)?eval-\\|ielm\\'\\|load-file\\'\\)"
+                                         (symbol-name binding))))
                           (let ((key (key-description
                                       (vconcat (car entry) (vector event)))))
                             (unless (string-match-p
@@ -1616,6 +1631,16 @@ Load mode definitions without enabling modes or changing test buffers."
                      :docs (mapconcat #'identity (delete-dups docs) "\n")))))
       (let* ((reference (read (llm-test--eval-in-emacs
                               emacs-info (prin1-to-string code))))
+             (_filter-commands
+              (progn
+                (setf (plist-get reference :commands)
+                      (seq-filter #'llm-test--user-command-p
+                                  (plist-get reference :commands)))
+                (setf (plist-get reference :details)
+                      (seq-filter (lambda (entry)
+                                    (llm-test--user-command-p
+                                     (symbol-name (car entry))))
+                                  (plist-get reference :details)))))
              (query (llm-test--help-words (concat setup " " test)))
              (ignored (append '("mode")
                               (mapcar (lambda (m)
@@ -1714,15 +1739,19 @@ An ambiguous audit still requires checks during execution."
 (defconst llm-test--free-planning-instructions
   "Plan ordered outcome goals with replaceable user-action suggestions.
 Return instructions and stages with goal, actions, checks and requirements.
-Every check is an object with text and source (an array of original source-line
-IDs). Cite the actual original assertion lines, including temporal clauses;
+Every check has text, source (original source-line IDs) and role. Role assertion
+means a fact actually requested for verification in the original specification;
+role progress means an inferred preparation checkpoint. Progress is advisory,
+never a test verdict. Literal input instructions are not verification requests.
+Cite the actual original assertion lines, including temporal clauses;
 never cite a later operation to justify an earlier check. Preserve their order.
 The controller shows those original words and does not defer an earlier
 assertion until later named operations have happened.
 The original setup and test are authoritative. Preserve every explicit action,
 ordering dependency, literal constraint and assertion, including false assertions.
-Checks contain only originally requested assertions. Do not add checks for
-anticipated prompts, navigation, decoration or invented intermediate states.
+Assertion checks contain only originally requested assertions. Anticipated
+prompts, navigation and other inferred intermediate states belong to progress
+advice or an empty checks list, never original assertions.
 Keep explicitly checked intermediate outcomes before subsequent mutations.
 Each check preserves its ORIGINAL temporal meaning: whether something became
 true earlier versus whether it is true at the final outcome. Prefer a separate
@@ -1750,18 +1779,52 @@ Each suggested action has kind, value, description, optional and context.
 Kinds: command (interactive name, no arguments), key (one native kbd binding),
 input (exact literal; context buffer or minibuffer), request-input (declare a
 value discoverable only at runtime; never types text). Context is buffer,
-minibuffer or key-prompt. Prompt replies and confirmations are conditional.
+minibuffer or key-prompt. Wait (value=\"3\", context=buffer) is ONLY for real
+asynchronous operations (such as subprocesses or network calls); never emit wait
+for synchronous editing or verification.
+Commands use context=buffer; minibuffer replies and RET confirmations use
+context=minibuffer. Prompt replies and confirmations are conditional.
 Supply separate input and confirmation choices for commands that prompt.
 Input is data, not a keyboard event: minibuffer confirmation uses kind=key,
 value=RET, never a newline input string. Do not append implicit RET to data.
-Use native help for actual effects and input formats. Describe purpose so the
-decision model can substitute equivalent actions, inspect help, cancel and recover.
+For multi-line literal buffer text (outside lisp-interaction-mode), prefer one
+kind=input, context=buffer action with literal \\n between lines rather than
+splitting lines with kind=key, value=RET (which can trigger mode auto-indentation).
+Every required setup mode (such as text-mode or org-mode) and interactive
+command (such as switch-to-buffer, set-fill-column, or set-variable) must appear
+in stage actions, not only in requirements.
+When using switch-to-buffer to open a new test buffer, supply a buffer name
+input before RET (empty RET selects read-only *Messages*); if the current
+buffer is already writable and no separate buffer is required, configure it
+directly.
+Use native help for actual effects and input formats; spaces in completion
+minibuffers can trigger completion rather than separate multiple values, so do
+not assume multiple values are space-separated. Describe each action's concrete
+purpose concisely without hedging (avoid caveats like \"adjust format if...\") so
+the decision model can confirm valid replies or substitute equivalent actions.
 Keep explicit requested bindings exact. Never generate evaluation or file-loading
 commands, Elisp or numeric prefixes invented for navigation.
+To set an Emacs variable or option interactively (even if the specification
+shows setq or setq-local), use command set-variable directly in stage actions
+(each test runs in an isolated Emacs session, so do not use
+make-local-variable unless testing buffer-local isolation across two buffers):
+reply to its first minibuffer prompt with the variable name and RET, then its
+second prompt with the value in Lisp syntax (quoting strings in double quotes)
+and RET. Keep variable changes in the same goal as the edit that makes their
+effect visible rather than in a separate work-only goal. Interactive commands like set-fill-column prompt for their
+value in the minibuffer when called without a prefix argument. Note that Emacs
+auto-fill-mode breaks a line only when a space or newline is typed past
+fill-column, so end sample paragraphs with a trailing space when testing line
+wrapping.
 
-Use a few focused goals for meaningful operations on particular targets.
+Use one work goal for each original assertion phase, plus necessary setup.
+When the original checks only final results, keep its work in one goal and put
+those assertions after all its requested edits. Do not attach a final assertion
+to an earlier partial goal. All planned actions remain available as alternatives
+throughout the interaction, and completion history can establish earlier work.
 Navigation and prompt replies belong to their outcome goal, not separate guessed
-milestones. Split goals when the editing target changes. Type only requested
+milestones. Changing editing targets does not itself need a new goal.
+Type only requested
 hard newlines and indentation. M-< moves to beginning-of-buffer, M-> to the end;
 C-n/C-p move one line. RET confirms, TAB completes, C-g cancels. Keys may be
 remapped by the active UI. Check selected-window focus and actual cursor target
@@ -2053,8 +2116,7 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                "the UI. Include the requested observable assertions and "
                "useful initial operations, even when the route is uncertain.")))
            :response-format schema
-           :temperature 0
-           :max-tokens 4000))
+           :temperature 0))
          (_free-context
           (when llm-test-free-decision-actions
             (setf (llm-chat-prompt-context prompt)
@@ -2155,7 +2217,9 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                           (string-match-p
                            (regexp-opt (list (symbol-name mode)) 'symbols)
                            (format "%s" (cadr action))))) actions))
-            (error "Plan omits setup mode %s; include its requested operation and an observable check"
+            (error (if llm-test-free-decision-actions
+                       "Plan omits setup mode %s; include its command action in setup (keeping checks=[] for setup-only stages)"
+                     "Plan omits setup mode %s; include its requested operation and an observable check")
                    mode))))
       (llm-test--log "[Plan instructions] %s" (plist-get plan :instructions))
       (llm-test--log "[Action plan] %S" plan)
@@ -2874,6 +2938,9 @@ Only returns proposals: chat never executes operations or changes assertions."
             "Keep original text constraints, assertions, and explicit ordering. "
             "Never change an assertion or write Elisp, eval expressions, load "
             "files, or use an evaluation command. Use real native commands. "
+            "To set a variable interactively, use command set-variable (replying "
+            "with the variable name, RET, then its Lisp-syntax value—double-quoted "
+            "for strings—and RET). "
             "To replace incorrect minibuffer input, propose C-a and C-k "
             "before typing the new value. Literal typing inserts at point; "
             "it does not replace existing input. C-g aborts the whole command "
@@ -2881,7 +2948,7 @@ Only returns proposals: chat never executes operations or changes assertions."
             "Copy values from the CURRENT frame, not an older observation. "
             "The decision agent will choose and execute actions afterward.")
            :response-format llm-test--action-extension-schema
-           :temperature 0 :max-tokens 2000))
+           :temperature 0))
          response failure finished
          (request
           (llm-chat-async
@@ -2987,8 +3054,8 @@ same native validation as catalog extensions; assertions remain immutable."
                    (plist-get reference :docs)
                    (llm-test--decision-key-actions emacs-info) context)
            :context
-           "Review a free Emacs agent that proposes stopping. You have no execution tools. Use current visible UI and actual recorded actions. Return complete-prerequisite ONLY when the CURRENT pending observed prerequisite's requested work actually completed; cite concrete history/frame evidence. It acknowledges that prerequisite, never an original assertion. Native identity/event prerequisites cannot be bypassed. Return reconsider ONLY when original work is complete and no correction is needed, with empty actions and concrete evidence. An incorrect target, placement or edit requires recover with corrective native action proposals, never reconsider. When a proposed stop is unsupported: the decision model must judge the original assertion again; you do not pass it. A successful visible outcome is not a reason to return stop. Return recover with useful normal user command/key/literal input alternatives when required work remains or the cursor/selection is wrong. Return stop when the proposed failure is supported, a deliberately false original check is correctly false after its operations, or no useful recovery exists. Do not edit text to make a deliberately false check pass. Never change assertions, reinterpret success criteria, evaluate Elisp or suggest eval/load commands. Actions are independent proposals, not execution. Preserve exact input and explicitly required methods. Completed prompts need not remain visible; recorded input/confirmation and the resulting UI can prove completion. Do not repeat already completed typing or mode toggles. Copy any needed runtime literal from the CURRENT frame. Use empty actions for complete-prerequisite, reconsider or stop."
-           :response-format schema :temperature 0 :max-tokens 2000))
+           "Review a free Emacs agent that proposes stopping. You have no execution tools. Use current visible UI and actual recorded actions. Return complete-prerequisite ONLY when the CURRENT pending observed prerequisite's requested work actually completed; cite concrete history/frame evidence. It acknowledges that prerequisite, never an original assertion. Native identity/event prerequisites cannot be bypassed. Return reconsider ONLY when original work is complete and no correction is needed, with empty actions and concrete evidence. An incorrect target, placement or edit requires recover with corrective native action proposals, never reconsider. When a proposed stop is unsupported: the decision model must judge the original assertion again; you do not pass it. A successful visible outcome is not a reason to return stop. Return recover with useful normal user command/key/literal input alternatives when required work remains or the cursor/selection is wrong. Return stop when the proposed failure is supported, a deliberately false original check is correctly false after its operations, or no useful recovery exists. Do not edit text to make a deliberately false check pass. Never change assertions, reinterpret success criteria, evaluate Elisp or suggest eval/load commands. Actions are independent proposals, not execution. Preserve exact input and explicitly required methods. Completed prompts need not remain visible; recorded input/confirmation and the resulting UI can prove completion. Interactive set-variable completes a requested setq/setq-local variable configuration even when its prompt says globally. Do not repeat already completed typing or mode toggles. Copy any needed runtime literal from the CURRENT frame. Use empty actions for complete-prerequisite, reconsider or stop."
+           :response-format schema :temperature 0))
          response failure finished
          (request
           (llm-chat-async
@@ -3190,7 +3257,7 @@ Neither missing evidence nor two conflicting positive judgments is a verdict."
                          (lambda (a)
                            (and (eq (car a) 'command)
                                 (equal (symbol-name (cadr a)) (cdr binding))))
-                         (plist-get stage :actions))))
+                         actions)))
           (setq actions
                 (append actions
                         (list (list 'key (car binding)
@@ -3309,7 +3376,7 @@ from chat without exposing execution tools."
   (let* ((stages (plist-get plan :stages))
          (suggestions (cl-loop for stage in stages
                                append (plist-get stage :actions)))
-         (pool nil)
+         (pool (seq-remove (lambda (a) (memq (car a) '(verify progress))) suggestions))
          (stage-index 0) (check-index 0) (step 0) (extensions 0) (reviews 0)
          (completed-suggestions nil) (requirement-index 0)
          (last-action nil) (input-seen nil) (command-sequence 0)
@@ -3464,7 +3531,7 @@ from chat without exposing execution tools."
                           llm-test--decision-observation-guide setup test
                           (plist-get plan :instructions)
                           (llm-test--free-operation-ledger
-                           (plist-get stage :actions) executed)
+                           suggestions executed)
                           (llm-test--free-history-context history)
                           (1+ stage-index) (length stages) (plist-get stage :goal)
                           requirements advice requirement-index (length requirements) pending-requirement
@@ -3503,7 +3570,7 @@ from chat without exposing execution tools."
                         :instructions
                         (concat
                          (llm-test--original-work-scope setup test check) "\n\n"
-                         "Have the ORIGINAL requested operations leading to the CURRENT assertion actually completed? Its cited original source defines the stopping point: later operations are not required before an earlier transient check. When no source metadata exists, use the current goal.  Identify the work from original setup/test, not guessed requirements or assertion truth. Use actual action events and observed effects. For a deliberately false assertion the requested transition must still happen before judging it. Initial text already satisfying an assertion does not prove its requested edit happened. Supplied startup facts require no repeated work. A goal that only checks prior work may use the recorded earlier evidence. Ignore incidental route choices and incorrect planner channels; equivalent native actions are allowed unless the original names a specific method.")
+                         "Have the ORIGINAL requested operations leading to the CURRENT assertion actually completed? Its cited original source defines the stopping point: later operations are not required before an earlier transient check. When no source metadata exists, use the current goal.  Identify the work from original setup/test, not guessed requirements or assertion truth. Use actual action events and observed effects. For a deliberately false assertion the requested transition must still happen before judging it. Initial text already satisfying an assertion does not prove its requested edit happened. Supplied startup facts require no repeated work. A goal that only checks prior work may use the recorded earlier evidence. Ignore incidental route choices and incorrect planner channels; equivalent native actions are allowed unless the original names a specific method. Setting a variable via interactive commands such as set-variable (or make-local-variable) completes a requested setq or setq-local configuration even when the prompt says globally.")
                         :true-description
                         "Every originally requested operation for this goal has completed with actual evidence."
                         :false-description
@@ -3530,7 +3597,7 @@ from chat without exposing execution tools."
                              :choices verdict-choices
                              :instructions
                              (if pending-requirement
-                                 "Judge ONLY the CURRENT pending prerequisite using actual actions, native invocation events, and current or recorded frames. Complete means its original requested work has happened; it does not pass or fail a test assertion. Previously visible prompts and input need not remain visible after completion. A reply can be complete after its prompt closes: use the recorded typing, confirmation, and resulting UI as evidence. Do not judge the locked or absent assertion. Continue only when that prerequisite work or its evidence is still missing."
+                                 "Judge ONLY the CURRENT pending prerequisite using actual actions, native invocation events, and current or recorded frames. Complete means its original requested work has happened; it does not pass or fail a test assertion. Previously visible prompts and input need not remain visible after completion. A reply can be complete after its prompt closes: use the recorded typing, confirmation, and resulting UI as evidence. Interactive variable-setting commands such as set-variable complete a requested setq or setq-local variable configuration even when the prompt says globally. Do not judge the locked or absent assertion. Continue only when that prerequisite work or its evidence is still missing."
                              "Judge ONLY the CURRENT assertion and CURRENT goal using the ACTUAL execution ledger and current or recorded observations. The ORIGINAL assertion and its temporal scope are authoritative over a planner paraphrase. For an original check of an earlier transient phase, use its recorded frame at that point even if the UI subsequently changed. Final postconditions use the current frame AFTER their operations, never the initial or intermediate state. Do not repeat an operation to recreate a past check and never use a pre-edit frame to pass a post-edit assertion. A visibly true goal is not complete when its explicitly requested runtime operations are missing. Already-provided startup facts are preconditions, not extra work to repeat or rediscover. Later goals do not need to be completed before this intermediate assertion; do not perform later-goal operations while checking it. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction AFTER the intended required actions have actually completed. Selecting the wrong navigation target is an unfinished operation, not a completed selection of the requested target: Continue and recover. A missing positive outcome while permitted work or recovery remains is Continue. Preserve deliberately false assertions after their correct operations; do not edit text to force them true. Suggested operations may be replaced by equivalent user actions, but every explicitly requested operation must happen. Never change a false assertion to make it pass. When a pending observed prerequisite is shown, judge ONLY that positive prerequisite outcome; complete acknowledges it, not the original assertion."))))
                     (list (make-llm-question-choice
                            :name 'action :choices choices
@@ -3572,9 +3639,14 @@ from chat without exposing execution tools."
                         (nth (string-to-number (substring (symbol-name choice) 1))
                              catalog) frame)
                        (not (and (llm-decision-bool-p (alist-get 'confirmation answers))
-                                 (>= (llm-decision-bool-confidence
-                                      (alist-get 'confirmation answers))
-                                     llm-test-free-evidence-threshold))))
+                                 (let* ((mb (alist-get 'minibuffer frame))
+                                        (conf (llm-decision-bool-confidence
+                                               (alist-get 'confirmation answers))))
+                                   (if (and (alist-get 'active mb)
+                                            (not (alist-get 'selection-active frame))
+                                            (> (or (alist-get 'input-length mb) 0) 0))
+                                       (> conf 0.5)
+                                     (>= conf llm-test-free-evidence-threshold))))))
               (let* ((controls (alist-get 'selection-controls frame))
                      (alternatives
                       (seq-remove

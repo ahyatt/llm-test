@@ -81,6 +81,17 @@ function concatenates them into a single string."
    (llm-test--parse-action-plan
     "{\"instructions\":\"Reply\",\"actions\":[{\"kind\":\"input\",\"value\":\"!\",\"description\":\"Reply\",\"context\":\"key-prompt\"}]}")))
 
+(ert-deftest llm-test-minibuffer-input-strips-trailing-newlines ()
+  "Trailing newlines on minibuffer input are stripped; bare newlines error."
+  (let* ((response
+          "{\"instructions\":\"Enter name\",\"actions\":[{\"kind\":\"input\",\"value\":\"fill-column\\n\",\"description\":\"Type name\",\"context\":\"minibuffer\"},{\"kind\":\"verify\",\"value\":\"Done\",\"description\":\"Check\"}]}")
+         (plan (llm-test--parse-action-plan response)))
+    (should (equal (car (plist-get plan :actions))
+                   '(minibuffer-input "fill-column" "Type name"))))
+  (should-error
+   (llm-test--parse-action-plan
+    "{\"instructions\":\"Confirm\",\"actions\":[{\"kind\":\"input\",\"value\":\"\\n\",\"description\":\"Confirm\",\"context\":\"minibuffer\"},{\"kind\":\"verify\",\"value\":\"Done\",\"description\":\"Check\"}]}")))
+
 (ert-deftest llm-test-catalog-key-reply-uses-the-active-reader ()
   "A one-key recovery reply uses the live key reader's channel."
   (cl-letf (((symbol-function 'llm-test--decision-frame)
