@@ -17,7 +17,9 @@
 (require 'ekg-agent)
 (require 'llm-openai)
 ;; The current provider tool dispatcher still uses legacy `incf'.
-(require 'cl)
+(require 'cl-lib)
+(unless (fboundp 'incf)
+  (defalias 'incf #'cl-incf))
 
 (when (= (string-to-number (getenv "LLM_TEST_QUALITY_INDEX")) 3)
   (dolist (model '("gemma-4-31b-it"))

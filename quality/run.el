@@ -232,11 +232,7 @@
        (llm-test-planner-provider llm-test-provider)
        (llm-test-decision-provider
         (make-llm-typesafe :key (plist-get credentials :typesafe)))
-       (llm-test-plan-decision-actions t)
-       (llm-test-free-decision-actions (getenv "LLM_TEST_QUALITY_FREE"))
-       (llm-test-free-check-actions (getenv "LLM_TEST_QUALITY_GUARD_ACTIONS"))
-       (llm-test-decision-max-actions
-        (if (getenv "LLM_TEST_QUALITY_FREE") 60 30))
+       (llm-test-decision-max-actions 60)
        (llm-test-debug 'file)
        (llm-test-max-iterations 12)
        (llm-log t)

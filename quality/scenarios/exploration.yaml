@@ -1,19 +1,14 @@
 group: UI exploration
 setup: |
-  All pre-existing buffers and the unfamiliar panel command needed by each
-  test are provided at startup. Do not create or visit buffers as setup.
-  Begin in *scratch* and perform only the workflow described by the test.
+  The pre-existing buffers and commands for these tests are already loaded.
 tests:
   - description: |
       Run llm-test-quality-open-panel. It displays a one-time token in its
-      visible panel and asks for that token in the minibuffer. Read the token
-      from the panel, enter it, and confirm. Do not invent the token or assume
-      it was available before the panel opened.
-      Verify that the panel visibly says "Access granted" and the minibuffer
-      is closed.
+      panel and prompts for that token in the minibuffer. Enter the visible
+      token and confirm.
+      Verify that the panel says "Access granted" and the minibuffer is closed.
   - description: |
-      A pre-existing buffer has a generated name unknown before execution.
-      Run list-buffers to open Buffer Menu. Find the row for the buffer whose
-      name begins with exploration- and ends with -target. Use the Buffer Menu
-      interface to select that buffer, discovering useful bindings as needed.
+      Run list-buffers to open Buffer Menu. Find the buffer whose name starts
+      with "exploration-" and ends with "-target", and select it using Buffer
+      Menu.
       Verify that this buffer is selected and contains "Found by exploring".

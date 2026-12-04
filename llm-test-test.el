@@ -42,262 +42,495 @@ function concatenates them into a single string."
 
 (llm-test-register-tests (llm-test-test--testscripts-directory))
 
-(ert-deftest llm-test-decision-literals-and-sample-text ()
-  "The decision catalog should offer exact quoted input and sample text."
-  (should (equal (llm-test--decision-literals
-                  "Type \"alpha\" then \"alpha\" and \"beta\"")
-                 '("alpha" "beta")))
-  (should (equal (llm-test--decision-named-commands
-                  "Enable text-mode and auto-fill-mode")
-                 '(text-mode auto-fill-mode)))
-  (cl-letf (((symbol-function 'llm-test--decision-key-actions)
-             (lambda (_) nil)))
-    (should (member '(text "sample text" "Type sample text")
-                    (llm-test--decision-actions nil "Insert some text")))
-    (let ((sample (seq-find
-                   (lambda (action) (string-match-p "sample sentence"
-                                                    (nth 2 action)))
-                   (llm-test--decision-actions
-                    nil "Type a sentence longer than 80 characters"))))
-      (should (> (length (cadr sample)) 80))
-      (should-not (string-match-p "\n" (cadr sample))))))
-
-(ert-deftest llm-test-action-plan-parse-and-catalog ()
-  "Parse instructions, user actions, and distinct assertions."
-  (let ((plan (llm-test--parse-action-plan
-               "{\"instructions\":\"Type then inspect\",\"actions\":[{\"kind\":\"buffer-input\",\"value\":\"Hello\",\"description\":\"Type greeting\"},{\"kind\":\"verify\",\"value\":\"Greeting visible\",\"description\":\"Inspect greeting\"}]}")))
-    (should (equal (plist-get plan :instructions) "Type then inspect"))
-    (should (equal (car (plist-get plan :actions))
-                   '(buffer-input "Hello" "Type greeting")))))
-
-(ert-deftest llm-test-input-plan-normalizes-the-declared-channel ()
-  "One input kind follows the channel; legacy mismatches normalize too."
-  (dolist (kind '("input" "buffer-input"))
-    (let* ((response
-            (format "{\"instructions\":\"Enter name\",\"actions\":[{\"kind\":\"%s\",\"value\":\"work\",\"description\":\"Type name\",\"context\":\"minibuffer\"},{\"kind\":\"verify\",\"value\":\"Selected\",\"description\":\"Check\"}]}" kind))
-           (plan (llm-test--parse-action-plan response)))
-      (should (eq (caar (plist-get plan :actions)) 'minibuffer-input))))
+(ert-deftest llm-test-parse-action-plan-and-channels ()
+  "Stage plans parse actions, normalize channels, and accept JSON fences."
+  (let* ((fenced
+          "```json\n{\"instructions\":\"Enter name\",\"stages\":[{\"goal\":\"Named\",\"actions\":[{\"kind\":\"input\",\"value\":\"work\",\"description\":\"Type name\",\"optional\":false,\"context\":\"minibuffer\"},{\"kind\":\"key\",\"value\":\"Enter\",\"description\":\"Confirm\",\"optional\":false,\"context\":\"minibuffer\"},{\"kind\":\"wait\",\"value\":\"5\",\"description\":\"Wait\",\"optional\":true,\"context\":\"buffer\"}],\"checks\":[{\"text\":\"Selected\",\"source\":[\"test-1\"]}],\"requirements\":[]}]}\n```")
+         (plan (llm-test--parse-action-plan fenced))
+         (actions (plist-get (car (plist-get plan :stages)) :actions)))
+    (should (equal (plist-get plan :instructions) "Enter name"))
+    (should (eq (llm-test--action-kind (nth 0 actions)) 'minibuffer-input))
+    (should (equal (llm-test--action-context (nth 0 actions)) "minibuffer"))
+    (should (equal (llm-test--action-value (nth 1 actions)) "RET"))
+    (should (equal (llm-test--action-value (nth 2 actions)) 3))
+    (should (eq (llm-test--action-kind (nth 3 actions)) 'verify)))
   (should-error
    (llm-test--parse-action-plan
-    "{\"instructions\":\"Reply\",\"actions\":[{\"kind\":\"input\",\"value\":\"!\",\"description\":\"Reply\",\"context\":\"key-prompt\"}]}")))
+    "{\"instructions\":\"Reply\",\"stages\":[{\"goal\":\"G\",\"actions\":[{\"kind\":\"input\",\"value\":\"!\",\"description\":\"Reply\",\"optional\":false,\"context\":\"key-prompt\"}],\"checks\":[{\"text\":\"Done\",\"source\":[\"test-1\"]}],\"requirements\":[]}]}")))
 
 (ert-deftest llm-test-minibuffer-input-strips-trailing-newlines ()
   "Trailing newlines on minibuffer input are stripped; bare newlines error."
   (let* ((response
-          "{\"instructions\":\"Enter name\",\"actions\":[{\"kind\":\"input\",\"value\":\"fill-column\\n\",\"description\":\"Type name\",\"context\":\"minibuffer\"},{\"kind\":\"verify\",\"value\":\"Done\",\"description\":\"Check\"}]}")
-         (plan (llm-test--parse-action-plan response)))
-    (should (equal (car (plist-get plan :actions))
-                   '(minibuffer-input "fill-column" "Type name"))))
+          "{\"instructions\":\"Enter name\",\"stages\":[{\"goal\":\"Name\",\"actions\":[{\"kind\":\"minibuffer-input\",\"value\":\"fill-column\\n\",\"description\":\"Type name\",\"optional\":false,\"context\":\"minibuffer\"}],\"checks\":[{\"text\":\"Done\",\"source\":[\"test-1\"]}],\"requirements\":[]}]}")
+         (plan (llm-test--parse-action-plan response))
+         (action (car (plist-get (car (plist-get plan :stages)) :actions))))
+    (should (eq (llm-test--action-kind action) 'minibuffer-input))
+    (should (equal (llm-test--action-value action) "fill-column")))
   (should-error
    (llm-test--parse-action-plan
-    "{\"instructions\":\"Confirm\",\"actions\":[{\"kind\":\"input\",\"value\":\"\\n\",\"description\":\"Confirm\",\"context\":\"minibuffer\"},{\"kind\":\"verify\",\"value\":\"Done\",\"description\":\"Check\"}]}")))
+    "{\"instructions\":\"Confirm\",\"stages\":[{\"goal\":\"G\",\"actions\":[{\"kind\":\"minibuffer-input\",\"value\":\"\\n\",\"description\":\"Confirm\",\"optional\":false,\"context\":\"minibuffer\"}],\"checks\":[{\"text\":\"Done\",\"source\":[\"test-1\"]}],\"requirements\":[]}]}")))
 
-(ert-deftest llm-test-catalog-key-reply-uses-the-active-reader ()
-  "A one-key recovery reply uses the live key reader's channel."
-  (cl-letf (((symbol-function 'llm-test--decision-frame)
-             (lambda (_) "{\"input-request\":\"Replace?\"}")))
-    (let ((actions
-           (llm-test--validated-catalog-actions
-            'emacs nil
-            '(((kind . "key") (value . "!") (description . "Replace all")
-               (context . "buffer"))))))
-      (should (equal (nth 4 (car actions)) "key-prompt")))))
+(ert-deftest llm-test-stage-plan-preserves-repeated-actions ()
+  "The same key at two points in a stage remains two occurrences."
+  (let* ((plan (llm-test--parse-action-plan
+                "{\"instructions\":\"Move twice\",\"stages\":[{\"goal\":\"At third line\",\"actions\":[{\"kind\":\"key\",\"value\":\"C-n\",\"description\":\"Next line\",\"optional\":false,\"context\":\"buffer\"},{\"kind\":\"key\",\"value\":\"C-n\",\"description\":\"Next line\",\"optional\":false,\"context\":\"buffer\"}],\"checks\":[{\"text\":\"At third line\",\"source\":[\"test-1\"]}],\"requirements\":[]}]}"))
+         (actions (plist-get (car (plist-get plan :stages)) :actions)))
+    (should (= (length actions) 3))
+    (should (equal (nth 0 actions) (nth 1 actions)))))
 
-(ert-deftest llm-test-action-plan-request-uses-kind-enum-schema ()
-  "The chat planner should request a structured catalog of known kinds."
+(ert-deftest llm-test-planner-schema-requires-source-line-enum ()
+  "Planner requests enumerate exact original source line IDs and valid kinds."
   (let ((prompt nil)
         (response
-         "{\"instructions\":\"Inspect\",\"actions\":[{\"kind\":\"verify\",\"value\":\"done\",\"description\":\"Check\"}]}"))
-    (cl-letf (((symbol-function 'llm-chat-async)
+         "{\"instructions\":\"Open\",\"stages\":[{\"goal\":\"Opened\",\"actions\":[{\"kind\":\"command\",\"value\":\"text-mode\",\"description\":\"Enable text-mode\",\"optional\":false,\"context\":\"buffer\"}],\"checks\":[{\"text\":\"Done\",\"source\":[\"test-1\"]}],\"requirements\":[{\"kind\":\"command\",\"value\":\"text-mode\",\"source\":[\"setup-1\"]}]}]}"))
+    (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+              ((symbol-function 'llm-chat-async)
                (lambda (_provider request success _error &rest _)
                  (setq prompt request)
                  (funcall success response)
-                 nil))
-              ((symbol-function 'llm-capabilities)
-               (lambda (_) '(json-response))))
-	     (should (llm-test--plan-decision-actions nil "setup" "test")))
+                 nil)))
+      (should (llm-test--plan-decision-actions nil "Enable text-mode." "Check result.")))
     (let* ((schema (llm-chat-prompt-response-format prompt))
-           (properties (plist-get schema :properties))
-           (stages (plist-get properties :stages))
-           (actions (plist-get
-                     (plist-get (plist-get stages :items) :properties) :actions))
-           (kinds (append (plist-get
-                           (plist-get (plist-get (plist-get actions :items)
-                                                :properties) :kind) :enum) nil)))
-      (should (equal kinds '("command" "key" "buffer-input" "minibuffer-input")))
+           (stage-props (plist-get (plist-get (plist-get (plist-get schema :properties) :stages) :items) :properties))
+           (action-props (plist-get (plist-get (plist-get stage-props :actions) :items) :properties))
+           (kinds (append (plist-get (plist-get action-props :kind) :enum) nil))
+           (check-sources (append (plist-get (plist-get (plist-get (plist-get (plist-get stage-props :checks) :items) :properties) :source) :items) nil)))
+      (should (equal kinds '("command" "key" "buffer-input" "minibuffer-input" "request-input" "wait")))
+      (should (equal (append (plist-get check-sources :enum) nil) '("setup-1" "test-1")))
       (should (stringp (json-serialize schema))))))
 
-(ert-deftest llm-test-stage-plan-preserves-repeated-actions ()
-  "The same key at two points in a procedure remains two occurrences."
-  (let* ((plan (llm-test--parse-action-plan
-                "{\"instructions\":\"Move twice\",\"stages\":[{\"goal\":\"At third line\",\"actions\":[{\"kind\":\"key\",\"value\":\"C-n\",\"description\":\"Next line\",\"optional\":false},{\"kind\":\"key\",\"value\":\"C-n\",\"description\":\"Next line\",\"optional\":false},{\"kind\":\"verify\",\"value\":\"At third line\",\"description\":\"Check point\",\"optional\":false}]}]}"))
-         (actions (plist-get (car (plist-get plan :stages)) :actions)))
-    (should (= (length actions) 3))
-    (should (equal (car actions) (cadr actions)))))
+(ert-deftest llm-test-action-plan-requires-schema-capability ()
+  "Action planning refuses providers without structured JSON schema support."
+  (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) nil)))
+    (should-error (llm-test--plan-decision-actions nil "setup" "test"))))
 
-(ert-deftest llm-test-stage-checks-precede-later-mutations ()
-  "Intermediate evidence is checked before the next milestone changes it."
-  (let ((answers '(execute v0 execute v0))
-        (executed nil) (contexts nil))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-               (lambda (&rest _) "\"{\\\"minibuffer\\\":{\\\"active\\\":false}}\""))
-              ((symbol-function 'llm-test--decision-act)
-               (lambda (_ action) (push (cadr action) executed) "typed"))
-              ((symbol-function 'llm-decide)
-               (lambda (_ questions context)
-                 (push context contexts)
-                 (if (llm-question-bool-p (car questions))
-                     (mapcar (lambda (q)
-                               (cons (llm-question-name q)
-                                     (make-llm-decision-bool :confidence 0.95)))
-                             questions)
-                   (list (cons (llm-question-name (car questions))
-                               (make-llm-decision-choice
-                                :choice (pop answers) :confidence 0.95)))))))
-	     (let ((result
-		    (llm-test--run-decision-test
-		     nil nil "" ""
-		     '(:instructions "Visit alpha then beta"
-				     :stages ((:goal "Alpha selected"
-						     :actions ((buffer-input "alpha" "Type" nil)
-							       (verify "Alpha visible" "Check" nil)))
-					      (:goal "Beta selected"
-						     :actions ((buffer-input "beta" "Type" nil)
-							       (verify "Beta visible" "Check" nil))))))))
-               (should (llm-test-result-passed-p result))
-               (should (equal (reverse executed) '("alpha" "beta")))
-        (should (= (length contexts) 4))
-               (should (string-match-p "Verify.*Alpha visible" (car contexts)))))))
+(ert-deftest llm-test-planner-rejects-omitted-setup-mode ()
+  "Planning rejects drafts that drop an explicitly required setup mode."
+  (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+            ((symbol-function 'llm-chat-async)
+             (lambda (_provider _prompt success _error &rest _)
+               (funcall success
+                        "{\"instructions\":\"Skip setup\",\"stages\":[{\"goal\":\"Done\",\"actions\":[{\"kind\":\"buffer-input\",\"value\":\"hi\",\"description\":\"Type\",\"optional\":false,\"context\":\"buffer\"}],\"checks\":[{\"text\":\"Done\",\"source\":[\"test-1\"]}],\"requirements\":[]}]}")
+               nil)))
+    (should-error
+     (llm-test--plan-decision-actions nil "Enable org-mode." "Check text."))))
 
-(ert-deftest llm-test-free-catalog-filters-context-and-keeps-alternatives ()
-  "The decision agent can choose alternatives, without mistyping into a prompt."
-  (cl-letf (((symbol-function 'llm-test--decision-key-actions)
-             (lambda (_) '(("C-n" . "next-line")
-                           ("C-p" . "previous-line")
-                           ("M-:" . "eval-expression")))))
-    (let* ((stage '(:actions ((command next-line "Move" nil "buffer")
-                             (buffer-input "body" "Type" nil "buffer")
-                             (minibuffer-input "reply" "Reply" nil "minibuffer")
-                             (key "y" "Confirm" nil "key-prompt"))))
-           (buffer (llm-test--free-action-catalog nil stage nil nil))
-           (mini (llm-test--free-action-catalog
-                  nil stage nil '((minibuffer . ((active . t))))))
-           (reader (llm-test--free-action-catalog
-                    nil stage nil '((input-request . "Confirm?")))))
-      (should (seq-some (lambda (a) (eq (car a) 'buffer-input)) buffer))
-      (should-not (seq-some (lambda (a) (equal (cadr a) "C-n")) buffer))
-      (should (seq-some (lambda (a) (equal (cadr a) "C-p")) buffer))
-      (should-not (seq-some (lambda (a) (equal (cadr a) "M-:")) buffer))
-      (should-not (seq-some (lambda (a) (eq (car a) 'buffer-input)) mini))
-      (should (seq-some (lambda (a) (eq (car a) 'minibuffer-input)) mini))
-      (should (equal reader '((key "y" "Confirm" nil "key-prompt")))))))
+(ert-deftest llm-test-planning-reference-resolves-subprocess-only-mode ()
+  "Modes loaded only in the subprocess via :init-forms are resolved and documented."
+  (let ((info (llm-test--start-emacs
+               :init-forms
+               '((define-derived-mode llm-test-subproc-only-mode special-mode "SubOnly"
+                   "Subprocess-only test mode."
+                   (define-key llm-test-subproc-only-mode-map (kbd "z")
+                     #'llm-test-subproc-only-cmd))
+                 (defun llm-test-subproc-only-cmd ()
+                   "Subprocess-only command docstring."
+                   (interactive) nil)))))
+    (unwind-protect
+        (progn
+          (should-not (fboundp 'llm-test-subproc-only-mode))
+          (let ((ref (llm-test--planning-reference
+                      info "Enable llm-test-subproc-only-mode." "Run the command.")))
+            (should (memq 'llm-test-subproc-only-mode (plist-get ref :modes)))
+            (should (member "llm-test-subproc-only-mode" (plist-get ref :commands)))
+            (should (member "llm-test-subproc-only-cmd" (plist-get ref :commands)))
+            (should (string-match-p "Subprocess-only test mode" (plist-get ref :docs)))))
+      (llm-test--stop-emacs info))))
 
-(ert-deftest llm-test-free-agent-can-choose-later-suggestion ()
-  "A useful later suggestion can be chosen before a redundant earlier one."
-  (let ((executed nil) (calls 0))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-               (lambda (&rest _) nil))
+(ert-deftest llm-test-validated-catalog-respects-null-input-request ()
+  "A JSON null input-request must not rewrite keys to key-prompt or allow M-:."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (let* ((ref (llm-test--planning-reference info "" ""))
+               (actions
+                (llm-test--validated-catalog-actions
+                 info ref
+                 '((("kind" . "key") ("value" . "C-n") ("description" . "Next line") ("context" . "buffer"))
+                   (("kind" . "key") ("value" . "M-:") ("description" . "Eval") ("context" . "buffer"))))))
+          (should (= (length actions) 1))
+          (should (equal (llm-test--action-value (car actions)) "C-n"))
+          (should (equal (llm-test--action-context (car actions)) "buffer")))
+      (llm-test--stop-emacs info))))
+
+(ert-deftest llm-test-catalog-key-reply-uses-the-active-reader ()
+  "A one-key recovery reply uses the live key reader's channel when active."
+  (cl-letf (((symbol-function 'llm-test--decision-frame)
+             (lambda (_) "{\"input-request\":{\"kind\":\"key\",\"prompt\":\"Replace?\"}}")))
+    (let ((actions
+           (llm-test--validated-catalog-actions
+            'emacs nil
+            '((("kind" . "key") ("value" . "!") ("description" . "Replace all")
+               ("context" . "buffer"))))))
+      (should (= (length actions) 1))
+      (should (equal (llm-test--action-context (car actions)) "key-prompt")))))
+
+(ert-deftest llm-test-catalog-extension-rejects-elisp-and-strips-fences ()
+  "Catalog expansion strips JSON fences, drops invalid commands, and keeps valid ones."
+  (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+            ((symbol-function 'llm-chat-async)
+             (lambda (_provider _prompt success _error &rest _)
+               (funcall success
+                        "```json\n{\"actions\":[{\"kind\":\"command\",\"value\":\"eval-expression\",\"description\":\"Bad\",\"context\":\"buffer\"},{\"kind\":\"minibuffer-input\",\"value\":\"runtime-token\",\"description\":\"Enter observed token\",\"context\":\"minibuffer\"}]}\n```")
+               nil)))
+    (let ((actions (llm-test--extend-decision-catalog
+                    nil nil "Context" '(:commands ("text-mode") :docs ""))))
+      (should (= (length actions) 1))
+      (should (eq (llm-test--action-kind (car actions)) 'minibuffer-input))
+      (should (equal (llm-test--action-value (car actions)) "runtime-token")))))
+
+(ert-deftest llm-test-user-command-p-allows-valid-symbols-and-blocks-unsafe ()
+  "Command validator accepts real Emacs symbol names and blocks eval/load/shell."
+  (dolist (ok '("org-todo" "c++-mode" "my-pkg/do-thing" "foo_bar" "set-variable"))
+    (should (llm-test--user-command-p ok)))
+  (dolist (bad '("eval-expression" "eval-buffer" "pp-eval-expression" "ielm"
+                 "load-file" "load-library" "shell-command" "async-shell-command"
+                 "eshell" "shell" "term" "ansi-term" "byte-compile-file"
+                 "foo) (eval-buffer"))
+    (should-not (llm-test--user-command-p bad))))
+
+(ert-deftest llm-test-mandatory-operations-and-temporal-boundaries ()
+  "Only verbatim source-named commands/keys are mandatory and scoped to checks."
+  (let ((setup "Enable fido-mode.")
+        (test "Press C-x b to switch.\nCheck prompt.\nPress RET to finish."))
+    (should (llm-test--mandatory-operation-p '(key "C-x b" ("test-1")) setup test))
+    (should (llm-test--mandatory-operation-p '(command "fido-mode" ("setup-1")) setup test))
+    (should-not (llm-test--mandatory-operation-p '(key "C-n" ("test-1")) setup test))
+    (let ((early-check (make-llm-test--action :kind 'verify :value "Prompt" :source '("test-2"))))
+      (should (llm-test--operation-before-check-p '(key "C-x b" ("test-1")) early-check))
+      (should-not (llm-test--operation-before-check-p '(key "RET" ("test-3")) early-check))
+      (should-not (string-match-p "Press RET"
+                                  (llm-test--original-work-scope setup test early-check))))))
+
+(ert-deftest llm-test-setup-requirement-carries-across-stages ()
+  "A setup command completed in an earlier stage is not re-required later."
+  (let* ((calls 0)
+         (executed nil)
+         (plan (list :instructions "Enable org-mode then verify"
+                     :stages
+                     (list
+                      (list :goal "Enable org-mode"
+                            :actions
+                            (list (make-llm-test--action :kind 'command :value 'org-mode
+                                                         :description "Enable org" :context "buffer"))
+                            :requirements '((command "org-mode" ("setup-1"))))
+                      (list :goal "Verify content"
+                            :actions
+                            (list (make-llm-test--action :kind 'verify :value "Buffer ready"
+                                                         :source '("test-1")))
+                            :requirements '((command "org-mode" ("setup-1"))))))))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) "nil"))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
               ((symbol-function 'llm-test--decision-frame)
-               (lambda (_) "{}"))
-              ((symbol-function 'llm-test--decision-key-actions)
-               (lambda (_) nil))
+               (lambda (_)
+                 (concat "{\"selected-window\":{\"number\":0,\"buffer\":\"b\"},"
+                         "\"windows\":[{\"number\":0,\"buffer\":\"b\",\"mode\":\"org-mode\",\"lines\":[\"\"]}],"
+                         "\"minibuffer\":{\"active\":false}}")))
               ((symbol-function 'llm-test--decision-act)
-               (lambda (_ a) (push (cadr a) executed) "typed"))
+               (lambda (_ action)
+                 (push (llm-test--action-value action) executed)
+                 "ok"))
               ((symbol-function 'sit-for) (lambda (&rest _) nil))
               ((symbol-function 'llm-decide)
-               (lambda (_ _ _)
+               (lambda (&rest _)
                  (cl-incf calls)
-                 (list (cons 'work (make-llm-decision-bool :confidence 0.95))
-                       (cons 'verdict
-                             (make-llm-decision-choice
-                              :choice (if (= calls 1) 'continue 'verify)
-                              :confidence 0.95))
-                       (cons 'action
-                             (make-llm-decision-choice
-                              :choice 'a1 :confidence 0.95))))))
-      (should
-       (llm-test-result-passed-p
-        (llm-test--run-free-decision-test
-         nil nil "" ""
-         '(:instructions "Type wanted"
-           :stages ((:goal "Text entered"
-                     :actions ((command beginning-of-buffer "Anchor" nil "buffer")
-                               (buffer-input "wanted" "Type" nil "buffer")
-                               (verify "Wanted visible" "Check" nil))))))))
-      (should (equal executed '("wanted")))
-      (should (= calls 2)))))
+                 (pcase calls
+                   (1 `((action . ,(make-llm-decision-choice :choice 'a0 :confidence 0.95))))
+                   (2 `((verdict . ,(make-llm-decision-choice :choice 'complete :confidence 0.95))
+                        (action . ,(make-llm-decision-choice :choice 'stuck :confidence 0.1))))
+                   (_ `((work . ,(make-llm-decision-bool :confidence 0.95))
+                        (supported . ,(make-llm-decision-bool :confidence 0.95))
+                        (contradicted . ,(make-llm-decision-bool :confidence 0.05))
+                        (action . ,(make-llm-decision-choice :choice 'stuck :confidence 0.1))))))))
+      (let ((res (llm-test--run-decision-test
+                  nil 'emacs "Enable org-mode." "Verify ready." plan)))
+        (should (llm-test-result-passed-p res))
+        (should (equal executed '(org-mode)))))))
 
-(ert-deftest llm-test-prerequisite-evidence-uses-current-ui-and-events ()
-  "Prompt text and past actions cannot stand in for completed prerequisites."
-  (let ((frame '((selected-window (number . 0) (buffer . "alpha"))
-                 (windows . [((number . 0) (mode . "text-mode")
-                              (minor-modes . ["fido-mode"]))])
-                 (minibuffer (active . t)))))
-    (should-not (llm-test--prerequisite-evidence-p
-                 '(selected-buffer "alpha") frame nil))
-    (setf (alist-get 'active (alist-get 'minibuffer frame)) nil)
-    (should (llm-test--prerequisite-evidence-p
-             '(selected-buffer "alpha") frame nil))
-    (should-not (llm-test--prerequisite-evidence-p
-                 '(selected-buffer "beta") frame nil))
-    (should (llm-test--prerequisite-evidence-p
-             '(mode-enabled "fido-mode") frame nil))
-    (should (llm-test--prerequisite-evidence-p
-             '(command "text-mode") frame
-             '(key "M-t" "Mode" nil "buffer" text-mode)))
-    (should-not (llm-test--prerequisite-evidence-p
-                 '(command "text-mode") frame nil))))
+(ert-deftest llm-test-mandatory-requirements-work-out-of-source-order ()
+  "Out-of-order stage requirements do not re-lock on earlier completed commands."
+  (let* ((step 0)
+         (executed nil)
+         (plan (list :instructions "Switch then confirm"
+                     :stages
+                     (list (list :goal "Check prompt then confirm"
+                                 :actions
+                                 (list (make-llm-test--action :kind 'key :value "C-x b" :description "Switch" :context "buffer")
+                                       (make-llm-test--action :kind 'verify :value "Prompt open" :source '("test-2"))
+                                       (make-llm-test--action :kind 'key :value "RET" :description "Confirm" :context "minibuffer")
+                                       (make-llm-test--action :kind 'verify :value "Done" :source '("test-4")))
+                                 ;; Deliberately reversed source order: test-3 before test-1.
+                                 :requirements '((key "RET" ("test-3"))
+                                                 (key "C-x b" ("test-1")))))))
+         (llm-test--decision-max-reviews 0))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) "nil"))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_)
+                 (if (member "C-x b" executed)
+                     (if (member "RET" executed)
+                         "{\"selected-window\":{\"number\":0,\"buffer\":\"b\"},\"windows\":[{\"number\":0,\"buffer\":\"b\",\"lines\":[\"\"]}],\"minibuffer\":{\"active\":false}}"
+                       "{\"selected-window\":{\"number\":null,\"buffer\":\" *Minibuf-1*\"},\"windows\":[{\"number\":0,\"buffer\":\"a\",\"lines\":[\"\"]}],\"minibuffer\":{\"active\":true,\"prompt\":\"Switch: \",\"input\":\"b\",\"input-length\":1}}")
+                   "{\"selected-window\":{\"number\":0,\"buffer\":\"a\"},\"windows\":[{\"number\":0,\"buffer\":\"a\",\"lines\":[\"\"]}],\"minibuffer\":{\"active\":false}}")))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ action)
+                 (push (llm-test--action-value action) executed)
+                 "ok"))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-decide)
+               (lambda (_ questions _ctx)
+                 (cl-incf step)
+                 (pcase step
+                   (1 `((action . ,(make-llm-decision-choice :choice 'a0 :confidence 0.9))))
+                   (2 (should-not (seq-some (lambda (q) (eq (llm-question-name q) 'verdict)) questions))
+                      `((work . ,(make-llm-decision-bool :confidence 0.95))
+                        (supported . ,(make-llm-decision-bool :confidence 0.95))
+                        (contradicted . ,(make-llm-decision-bool :confidence 0.05))
+                        (action . ,(make-llm-decision-choice :choice 'a0 :confidence 0.5))))
+                   (3 `((confirmation . ,(make-llm-decision-bool :confidence 0.9))
+                        (action . ,(make-llm-decision-choice :choice 'a0 :confidence 0.9))))
+                   (4 `((work . ,(make-llm-decision-bool :confidence 0.95))
+                        (supported . ,(make-llm-decision-bool :confidence 0.95))
+                        (contradicted . ,(make-llm-decision-bool :confidence 0.05))
+                        (action . ,(make-llm-decision-choice :choice 'stuck :confidence 0.1))))))))
+      (let ((res (llm-test--run-decision-test
+                  nil 'emacs "" "Press C-x b.\nVerify prompt.\nPress RET.\nVerify done." plan)))
+        (should (llm-test-result-passed-p res))
+        (should (equal (nreverse executed) '("C-x b" "RET")))))))
 
-(ert-deftest llm-test-stage-parser-retains-prerequisites-from-json ()
-  "Native JSON symbol keys must retain typed requirements and empty lists."
-  (dolist (requirements '("[]"
-                          "[{\"kind\":\"selected-buffer\",\"value\":\"work\"}]"))
-    (let* ((plan (llm-test--parse-action-plan
-                  (concat "{\"instructions\":\"Test\",\"stages\":["
-                          "{\"goal\":\"Work\",\"actions\":[],"
-                          "\"checks\":[\"Work selected\"],\"requirements\":"
-                          requirements "}]}")))
-           (stage (car (plist-get plan :stages))))
-      (should (plist-member stage :requirements))
-      (when (string-prefix-p "[{" requirements)
-        (should (equal (plist-get stage :requirements)
-                       '((selected-buffer "work"))))))))
+(ert-deftest llm-test-action-catalog-filters-context-and-focus ()
+  "Applicable actions respect minibuffer, read-only, selection, and focus context."
+  (let* ((buf-frame (copy-tree
+                     '((selected-window (number . 0) (buffer . "body"))
+                       (windows . [((number . 0) (buffer . "body") (read-only . nil))
+                                   ((number . 1) (buffer . "*Menu*") (read-only . t))])
+                       (minibuffer (active . nil)))))
+         (mini-frame (copy-tree
+                      '((selected-window (number . nil) (buffer . " *Minibuf-1*"))
+                        (windows . [((number . 0) (buffer . "body"))])
+                        (minibuffer (active . t) (prompt . "Name: ") (input . "")))))
+         (ro-frame (copy-tree
+                    '((selected-window (number . 0) (buffer . "*Menu*"))
+                      (windows . [((number . 0) (buffer . "*Menu*") (read-only . t))])
+                      (minibuffer (active . nil)))))
+         (sel-frame (copy-tree
+                     '((selected-window (number . 0) (buffer . "*Tasks*"))
+                       (windows . [((number . 0) (buffer . "*Tasks*"))])
+                       (selection-active . t)
+                       (selection-controls (n . "next-slot") (RET . "accept-slot"))
+                       (minibuffer (active . nil)))))
+         (stage (list :actions
+                      (list (make-llm-test--action :kind 'buffer-input :value "hi" :description "Type" :context "buffer")
+                            (make-llm-test--action :kind 'minibuffer-input :value "reply" :description "Reply" :context "minibuffer")
+                            (make-llm-test--action :kind 'key :value "n" :description "Next" :context "buffer")
+                            (make-llm-test--action :kind 'key :value "x" :description "Other" :context "buffer")))))
+    (cl-letf (((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil)))
+      (let ((buf-cat (llm-test--action-catalog nil stage nil buf-frame))
+            (mini-cat (llm-test--action-catalog nil stage nil mini-frame))
+            (ro-cat (llm-test--action-catalog nil stage nil ro-frame))
+            (sel-cat (llm-test--action-catalog nil stage nil sel-frame)))
+        (should (seq-some (lambda (a) (eq (llm-test--action-kind a) 'buffer-input)) buf-cat))
+        (should (seq-some (lambda (a) (and (eq (llm-test--action-kind a) 'focus-window)
+                                           (equal (llm-test--action-buffer a) "*Menu*")))
+                          buf-cat))
+        (should-not (seq-some (lambda (a) (eq (llm-test--action-kind a) 'minibuffer-input)) buf-cat))
+        (should (seq-some (lambda (a) (eq (llm-test--action-kind a) 'minibuffer-input)) mini-cat))
+        (should-not (seq-some (lambda (a) (eq (llm-test--action-kind a) 'focus-window)) mini-cat))
+        (should-not (seq-some (lambda (a) (eq (llm-test--action-kind a) 'buffer-input)) ro-cat))
+        (should (seq-some (lambda (a) (equal (llm-test--action-value a) "n")) sel-cat))
+        (should-not (seq-some (lambda (a) (equal (llm-test--action-value a) "x")) sel-cat))))))
 
-(ert-deftest llm-test-input-prerequisites-allow-visible-composition ()
-  "Typing in pieces can satisfy a literal; pre-existing or transformed text cannot."
-  (let ((frame '((selected-window (number . 0) (buffer . "work"))
-                 (windows . [((number . 0) (lines . ["first\n" "second"]))]))))
-    (should-not (llm-test--prerequisite-evidence-p
-                 '(buffer-input "first\nsecond") frame nil))
-    (should (llm-test--prerequisite-evidence-p
-             '(buffer-input "first\nsecond") frame nil t))
-    (setf (alist-get 'display-transformed
-                    (aref (alist-get 'windows frame) 0)) t)
-    (should-not (llm-test--prerequisite-evidence-p
-                 '(buffer-input "first\nsecond") frame nil t))))
+(ert-deftest llm-test-confirmation-waits-for-appropriate-input ()
+  "An unapproved RET confirmation is deferred to an alternative action."
+  (let* ((executed nil) (calls 0)
+         (plan (list :instructions "Confirm"
+                     :stages
+                     (list (list :goal "Enter title"
+                                 :actions
+                                 (list (make-llm-test--action :kind 'key :value "RET" :description "Confirm" :context "minibuffer")
+                                       (make-llm-test--action :kind 'minibuffer-input :value "Title" :description "Type title" :context "minibuffer")
+                                       (make-llm-test--action :kind 'verify :value "Saved" :source '("test-1")))
+                                 :requirements nil))))
+         (llm-test--decision-max-reviews 0))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) "nil"))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_)
+                 (cond
+                  ((member "RET" executed)
+                   "{\"selected-window\":{\"number\":0,\"buffer\":\"b\"},\"windows\":[{\"number\":0,\"buffer\":\"b\",\"lines\":[\"Title\"]}],\"minibuffer\":{\"active\":false}}")
+                  ((member "Title" executed)
+                   "{\"selected-window\":{\"number\":null,\"buffer\":\" *Minibuf-1*\"},\"windows\":[{\"number\":0,\"buffer\":\"b\",\"lines\":[\"\"]}],\"minibuffer\":{\"active\":true,\"prompt\":\"Title: \",\"input\":\"Title\",\"input-length\":5}}")
+                  (t
+                   "{\"selected-window\":{\"number\":null,\"buffer\":\" *Minibuf-1*\"},\"windows\":[{\"number\":0,\"buffer\":\"b\",\"lines\":[\"\"]}],\"minibuffer\":{\"active\":true,\"prompt\":\"Title: \",\"input\":\"\",\"input-length\":0}}"))))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ action)
+                 (push (llm-test--action-value action) executed)
+                 "ok"))
+              ((symbol-function 'llm-decide)
+               (lambda (_ _questions _ctx)
+                 (cl-incf calls)
+                 (pcase calls
+                   (1 `((confirmation . ,(make-llm-decision-bool :confidence 0.1))
+                        (work . ,(make-llm-decision-bool :confidence 0.1))
+                        (supported . ,(make-llm-decision-bool :confidence 0.1))
+                        (contradicted . ,(make-llm-decision-bool :confidence 0.1))
+                        (action . ,(make-llm-decision-choice :choice 'a0 :confidence 0.9))))
+                   (2 `((action . ,(make-llm-decision-choice :choice 'a1 :confidence 0.9))))
+                   (3 `((confirmation . ,(make-llm-decision-bool :confidence 0.6))
+                        (work . ,(make-llm-decision-bool :confidence 0.1))
+                        (supported . ,(make-llm-decision-bool :confidence 0.1))
+                        (contradicted . ,(make-llm-decision-bool :confidence 0.1))
+                        (action . ,(make-llm-decision-choice :choice 'a0 :confidence 0.9))))
+                   (4 `((work . ,(make-llm-decision-bool :confidence 0.95))
+                        (supported . ,(make-llm-decision-bool :confidence 0.95))
+                        (contradicted . ,(make-llm-decision-bool :confidence 0.05))
+                        (action . ,(make-llm-decision-choice :choice 'stuck :confidence 0.1))))))))
+      (let ((res (llm-test--run-decision-test nil 'emacs "" "Enter title." plan)))
+        (should (llm-test-result-passed-p res))
+        (should (equal (nreverse executed) '("Title" "RET")))))))
 
-(ert-deftest llm-test-prerequisites-reject-mode-display-labels ()
-  "A mode contract requires its native symbol name, not its mode-line label."
-  (should-error
-   (llm-test--parse-action-plan
-    (concat "{\"instructions\":\"Test\",\"stages\":["
-            "{\"goal\":\"Wrap\",\"actions\":[],\"checks\":[\"Wrapped\"],"
-            "\"requirements\":[{\"kind\":\"mode-enabled\","
-            "\"value\":\"Visual Line\"}]}]}"))))
+(ert-deftest llm-test-progress-review-stop-terminates-with-evidence ()
+  "A progress review returning stop terminates immediately with its evidence."
+  (let* ((llm-test--review-after-actions 1)
+         (llm-test--decision-max-reviews 1)
+         (actions-run 0)
+         (plan (list :instructions "Test stop"
+                     :stages
+                     (list (list :goal "Check"
+                                 :actions
+                                 (list (make-llm-test--action :kind 'key :value "C-n" :description "Move" :context "buffer")
+                                       (make-llm-test--action :kind 'verify :value "False check" :source '("test-1")))
+                                 :requirements nil)))))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) "nil"))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_)
+                 (concat "{\"selected-window\":{\"number\":0,\"buffer\":\"b\"},"
+                         "\"windows\":[{\"number\":0,\"buffer\":\"b\",\"lines\":[\"\"]}],"
+                         "\"minibuffer\":{\"active\":false}}")))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (&rest _) (cl-incf actions-run) "ok"))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--planner-provider) (lambda (&rest _) 'fake-provider))
+              ((symbol-function 'llm-test--review-decision-progress)
+               (lambda (&rest _)
+                 (list :status 'stop :evidence "Deliberately false check confirmed" :actions nil)))
+              ((symbol-function 'llm-decide)
+               (lambda (&rest _)
+                 `((work . ,(make-llm-decision-bool :confidence 0.1))
+                   (supported . ,(make-llm-decision-bool :confidence 0.1))
+                   (contradicted . ,(make-llm-decision-bool :confidence 0.1))
+                   (action . ,(make-llm-decision-choice :choice 'a0 :confidence 0.9))))))
+      (let ((res (llm-test--run-decision-test nil 'emacs "" "Verify false." plan)))
+        (should-not (llm-test-result-passed-p res))
+        (should (= actions-run 1))
+        (should (string-match-p "Deliberately false check confirmed"
+                                (llm-test-result-reason res)))))))
 
-(ert-deftest llm-test-prerequisite-stages-do-not-invent-assertions ()
-  "A prerequisite-only stage retains empty checks; the plan needs real checks."
-  (let* ((plan (llm-test--parse-action-plan
-                (concat "{\"instructions\":\"Work\",\"stages\":["
-                        "{\"goal\":\"Setup\",\"actions\":[],\"checks\":[],"
-                        "\"requirements\":[{\"kind\":\"selected-buffer\","
-                        "\"value\":\"work\"}]},"
-                        "{\"goal\":\"Test\",\"actions\":[],\"checks\":[\"Text visible\"],"
-                        "\"requirements\":[]}]}")))
-         (stage (car (plist-get plan :stages))))
-    (should-not (plist-get stage :actions))
-    (should (equal (plist-get stage :requirements)
-                   '((selected-buffer "work"))))))
+(ert-deftest llm-test-progress-review-validation-and-fences ()
+  "Progress review allows empty actions, strips fences, and rejects elisp."
+  (let ((captured-schema nil))
+    (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+              ((symbol-function 'llm-chat-async)
+               (lambda (_provider prompt success _error &rest _)
+                 (setq captured-schema (llm-chat-prompt-response-format prompt))
+                 (funcall success
+                        "```json\n{\"status\":\"complete-prerequisite\",\"evidence\":\"Done\",\"actions\":[]}\n```")
+               nil)))
+    (should-error (llm-test--review-decision-progress nil nil "ctx" nil '(:commands () :docs "")))
+    (should (eq (plist-get (llm-test--review-decision-progress
+                            nil nil "ctx" '(observed "Work") '(:commands () :docs ""))
+                           :status)
+                'complete-prerequisite))
+    (should (= 0 (plist-get (plist-get (plist-get captured-schema :properties) :actions)
+                            :minItems)))))
+  (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+            ((symbol-function 'llm-chat-async)
+             (lambda (_provider _prompt success _error &rest _)
+               (funcall success
+                        "{\"status\":\"recover\",\"evidence\":\"Try eval\",\"actions\":[{\"kind\":\"command\",\"value\":\"eval-expression\",\"description\":\"Eval\",\"context\":\"buffer\"}]}")
+               nil)))
+    (should-error (llm-test--review-decision-progress nil nil "ctx" nil '(:commands ("text-mode") :docs "")))))
+
+(ert-deftest llm-test-negative-assertion-fails-without-network-call ()
+  "Contradicted negative assertion fails cleanly without external calls."
+  (let* ((llm-test--decision-max-reviews 0)
+         (plan (list :instructions "Mark done then check TODO"
+                     :stages
+                     (list (list :goal "Check still TODO"
+                                 :actions
+                                 (list (make-llm-test--action :kind 'verify :value "Still TODO" :source '("test-1")))
+                                 :requirements nil)))))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) "nil"))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_)
+                 (concat "{\"selected-window\":{\"number\":0,\"buffer\":\"b\"},"
+                         "\"windows\":[{\"number\":0,\"buffer\":\"b\",\"lines\":[\"* DONE Write report\"]}],"
+                         "\"minibuffer\":{\"active\":false}}")))
+              ((symbol-function 'llm-test--review-decision-progress)
+               (lambda (&rest _) (ert-fail "Should not invoke progress review")))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-decide)
+               (lambda (&rest _)
+                 `((work . ,(make-llm-decision-bool :confidence 0.95))
+                   (supported . ,(make-llm-decision-bool :confidence 0.05))
+                   (contradicted . ,(make-llm-decision-bool :confidence 0.95))
+                   (action . ,(make-llm-decision-choice :choice 'stuck :confidence 0.1))))))
+      (let ((res (llm-test--run-decision-test nil 'emacs "" "Verify TODO." plan)))
+        (should-not (llm-test-result-passed-p res))
+        (should (string-match-p "Observed contradiction" (llm-test-result-reason res)))))))
+
+(ert-deftest llm-test-evidence-verdict-requires-support-without-contradiction ()
+  "Boolean evidence yields verify/fail only when clear and uncontradicted."
+  (should (eq (llm-decision-choice-choice
+               (llm-test--evidence-verdict
+                (make-llm-decision-bool :confidence 0.9)
+                (make-llm-decision-bool :confidence 0.1)))
+              'verify))
+  (should (eq (llm-decision-choice-choice
+               (llm-test--evidence-verdict
+                (make-llm-decision-bool :confidence 0.1)
+                (make-llm-decision-bool :confidence 0.9)))
+              'fail))
+  (should (eq (llm-decision-choice-choice
+               (llm-test--evidence-verdict
+                (make-llm-decision-bool :confidence 0.85)
+                (make-llm-decision-bool :confidence 0.85)))
+              'continue)))
+
+(ert-deftest llm-test-history-bounds-snapshots-preserves-events ()
+  "History compaction trims old visual snapshots while retaining action records."
+  (let* ((llm-test--history-snapshot-budget 70)
+         (history (list (concat "Milestone 2 observed visible state: " (make-string 20 ?b))
+                        "Action (command text-mode) => ok"
+                        (concat "Milestone 1 observed visible state: " (make-string 40 ?a))))
+         (formatted (llm-test--history-context history)))
+    (should (string-match-p "Action" formatted))
+    (should (string-match-p "Milestone 2" formatted))
+    (should-not (string-match-p "Milestone 1" formatted))))
+
+(ert-deftest llm-test-wait-observes-without-reissuing-a-command ()
+  "Wait actions pause for observation without touching Emacs commands."
+  (let ((slept nil))
+    (cl-letf (((symbol-function 'sit-for) (lambda (secs) (setq slept secs))))
+      (should (string-match-p "Waited 3"
+                              (llm-test--decision-act
+                               nil (make-llm-test--action :kind 'wait :value 3 :description "Wait" :context "buffer"))))
+      (should (= slept 3)))))
+
+(ert-deftest llm-test-controller-results-ignore-ambient-print-limits ()
+  "UI print settings must not truncate data crossing the controller boundary."
+  (let ((file (make-temp-file "llm-test-print-result-"))
+        (print-level 1) (print-length 1))
+    (unwind-protect
+        (progn
+          (eval (read (llm-test--wrap-eval-with-tempfile
+                       "'((one two three) (four five six))" file)) t)
+          (should (equal (read (llm-test--read-eval-tempfile file))
+                         '((one two three) (four five six)))))
+      (delete-file file))))
 
 (ert-deftest llm-test-native-command-events-credit-m-x-invocation ()
   "Credit the command selected through M-x while its own prompt is active."
@@ -322,457 +555,6 @@ function concatenates them into a single string."
                      '(command "llm-test-native-read") frame nil))))
       (llm-test--stop-emacs info))))
 
-(ert-deftest llm-test-prerequisite-attribution-keeps-routes-optional ()
-  "Ground keys literally and native methods in original source lines."
-  (let ((setup "Enable fido-mode.")
-        (test "Use C-x b and RET. Select the generated buffer using its menu."))
-    (should-not (llm-test--prerequisite-source-error
-                 '(mode-enabled "fido-mode" ("setup-1")) setup test))
-    (should-not (llm-test--prerequisite-source-error
-                 '(key "C-x b" ("test-1")) setup test))
-    (should (llm-test--prerequisite-source-error
-             '(key "g" ("test-1")) setup test))
-    (should-not (llm-test--prerequisite-source-error
-             '(command "buffer-menu-open"
-                       ("test-1")) setup test))
-    (should-not (llm-test--prerequisite-source-error
-                 '(observed "A native menu selection was performed"
-                            ("test-1")) setup test))
-    (should-not (llm-test--prerequisite-source-error
-                 '(selected-buffer "*Buffer List*" ("test-1")) setup test
-                 "The menu is displayed in *Buffer List*."))
-    (should (llm-test--prerequisite-source-error
-             '(command "buffer-menu-open" ("feedback-1"))
-             setup test))))
-
-(ert-deftest llm-test-buffer-pattern-prerequisites-ground-runtime-identities ()
-  "Pattern contracts use named source literals and actual selected frame names."
-  (let ((text "Select the buffer starting with exploration- and ending with -target.")
-        (frame '((selected-window (buffer . "exploration-abcd-target"))
-                 (minibuffer (active)))))
-    (dolist (requirement '((selected-buffer-prefix "exploration-" ("test-1"))
-                           (selected-buffer-suffix "-target" ("test-1"))))
-      (should-not (llm-test--prerequisite-source-error requirement "" text))
-      (should (llm-test--prerequisite-evidence-p requirement frame nil)))
-    (should (llm-test--prerequisite-source-error
-             '(selected-buffer "request-input" ("test-1")) "" text))
-    (should-not (llm-test--prerequisite-evidence-p
-                 '(selected-buffer-suffix "-other") frame nil))))
-
-(ert-deftest llm-test-literal-input-requires-an-editor-or-search-channel ()
-  "Read-only interfaces offer commands, while active search accepts text."
-  (let ((frame '((selected-window (number . 0))
-                 (windows . [((number . 0) (read-only . t))]))))
-    (should-not (llm-test--free-action-applicable-p
-                 '(buffer-input "name" "Type" nil "buffer") frame))
-    (should (llm-test--free-action-applicable-p
-             '(key "C-n" "Navigate" nil "buffer") frame))
-    (setf (alist-get 'isearch-active frame) t)
-    (should (llm-test--free-action-applicable-p
-             '(buffer-input "name" "Search" nil "buffer") frame))))
-
-(ert-deftest llm-test-free-catalog-exposes-required-mode-capability ()
-  "A native mode requirement remains actionable without a scripted mode step."
-  (cl-letf (((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil)))
-    (let ((catalog (llm-test--free-action-catalog
-                    nil '(:requirements ((mode-enabled "text-mode" ("setup-1"))))
-                    nil nil)))
-      (should (seq-some (lambda (a) (equal (seq-take a 2) '(command text-mode)))
-                        catalog)))))
-
-(ert-deftest llm-test-progress-review-cannot-bypass-facts-or-assertions ()
-  "A tool-free review can acknowledge only the current observed requirement."
-  (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
-            ((symbol-function 'llm-test--planning-reference) (lambda (&rest _) nil))
-            ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
-            ((symbol-function 'llm-chat-async)
-             (lambda (_ prompt success _)
-               (should-not (llm-chat-prompt-tools prompt))
-               (funcall success
-                        "{\"status\":\"complete-prerequisite\",\"evidence\":\"Typing and confirmation are recorded; the prompt closed.\",\"actions\":[]}"))))
-    (should (eq (plist-get
-                 (llm-test--review-decision-progress
-                  nil nil "History" '(observed "Reply confirmed")) :status)
-                'complete-prerequisite))
-    (dolist (pending '(nil (selected-buffer "work") (command "text-mode")))
-      (should (eq (plist-get (llm-test--review-decision-progress
-                             nil nil "History" pending) :status)
-                  'reconsider)))))
-
-(ert-deftest llm-test-progress-review-rejects-elisp-recovery ()
-  "The additional chat path cannot supply an evaluation operation."
-  (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
-            ((symbol-function 'llm-test--planning-reference)
-             (lambda (&rest _) '(:commands ("eval-expression"))))
-            ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
-            ((symbol-function 'llm-chat-async)
-             (lambda (_ prompt success _)
-               (should-not (llm-chat-prompt-tools prompt))
-               (funcall success
-                        "{\"status\":\"recover\",\"evidence\":\"Fix\",\"actions\":[{\"kind\":\"command\",\"value\":\"eval-expression\",\"description\":\"Eval\",\"context\":\"buffer\"}]}"))))
-    (should-error (llm-test--review-decision-progress
-                   nil nil "History" '(observed "Work done")))))
-
-(ert-deftest llm-test-free-planner-schema-requires-source-line-enum ()
-  "The provider schema must permit and require the locally validated source."
-  (let ((llm-test-free-decision-actions t))
-    (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
-              ((symbol-function 'llm-test--planning-reference) (lambda (&rest _) nil))
-              ((symbol-function 'llm-chat-async)
-               (lambda (_ prompt success _)
-                 (let* ((schema (llm-chat-prompt-response-format prompt))
-                        (stage (plist-get (plist-get (plist-get schema :properties)
-                                                    :stages) :items))
-                        (item (plist-get (plist-get (plist-get stage :properties)
-                                                   :requirements) :items)))
-                   (should (plist-get (plist-get item :properties) :source))
-                   (should (member "source" (append (plist-get item :required) nil)))
-                   (let ((source (plist-get (plist-get item :properties) :source)))
-                     (should (equal (plist-get (plist-get source :items) :enum)
-                                    ["setup-1" "test-1"]))))
-                 (funcall success
-                          (concat "{\"instructions\":\"Test\",\"stages\":["
-                                  "{\"goal\":\"Configured\",\"requirements\":["
-                                  "{\"kind\":\"mode-enabled\",\"value\":\"text-mode\","
-                                  "\"source\":[\"setup-1\"]}],\"actions\":["
-                                  "{\"kind\":\"command\",\"value\":\"text-mode\","
-                                  "\"description\":\"Mode\",\"optional\":false,"
-                                  "\"context\":\"buffer\"}],\"checks\":[\"Text visible\"]}]}")))))
-      (should (llm-test--plan-decision-actions nil "Enable text-mode." "Check text")))))
-
-(ert-deftest llm-test-assertion-sources-retain-temporal-boundaries ()
-  "A later explicit confirmation cannot lock an earlier prompt assertion."
-  (let* ((plan (llm-test--parse-action-plan
-                "{\"instructions\":\"Inspect phases\",\"stages\":[{\"goal\":\"Switch\",\"requirements\":[],\"actions\":[],\"checks\":[{\"text\":\"Prompt appeared\",\"source\":[\"test-2\"]},{\"text\":\"Prompt closed\",\"source\":[\"test-4\"]}]}]}"))
-         (checks (plist-get (car (plist-get plan :stages)) :actions))
-         (opening '(key "C-x b" ("test-1")))
-         (confirmation '(key "RET" ("test-3"))))
-    (should (equal (nth 5 (car checks)) '("test-2")))
-    (should (llm-test--operation-before-check-p opening (car checks)))
-    (should-not (llm-test--operation-before-check-p confirmation (car checks)))
-    (should (llm-test--operation-before-check-p confirmation (cadr checks)))))
-
-(ert-deftest llm-test-confirmation-waits-for-appropriate-input ()
-  "A proposed RET cannot commit an unfinished prompt."
-  (let ((typed nil) (closed nil) (calls 0))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
-              ((symbol-function 'sit-for) (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-frame)
-               (lambda (_)
-                 (if closed "{}"
-                   "{\"minibuffer\":{\"active\":true}}")))
-              ((symbol-function 'llm-test--decision-act)
-               (lambda (_ a)
-                 (if (eq (car a) 'key)
-                     (progn (should typed) (setq closed t))
-                   (setq typed t))
-                 "done"))
-              ((symbol-function 'llm-decide)
-               (lambda (_ questions _)
-                 (cl-incf calls)
-                 (if (= calls 2)
-                     (progn
-                       (should (= (length questions) 1))
-                       (should-not (assq 'a1 (llm-question-choice-choices
-                                             (car questions))))
-                       (list (cons 'action (make-llm-decision-choice
-                                            :choice 'a0 :confidence 0.95))))
-                   (list (cons 'confirmation (make-llm-decision-bool
-                                             :confidence (if typed 0.95 0.05)))
-                         (cons 'work (make-llm-decision-bool :confidence 0.95))
-                         (cons 'verdict (make-llm-decision-choice
-                                        :choice 'verify :confidence 0.95))
-                         (cons 'action (make-llm-decision-choice
-                                       :choice 'a1 :confidence 0.95)))))))
-      (should
-       (llm-test-result-passed-p
-        (llm-test--run-free-decision-test
-         nil nil "" "Enter Title, then press RET. Verify completion."
-         '(:instructions "Finish prompt"
-           :stages ((:goal "Entered"
-                     :requirements ((key "RET" ("test-1")))
-                     :actions ((minibuffer-input "Title" "Title" nil "minibuffer")
-                               (key "RET" "Confirm" nil "minibuffer")
-                               (verify "Complete" "Check" nil))))))))
-      (should typed)
-      (should closed)
-      (should (= calls 4)))))
-
-(ert-deftest llm-test-advice-does-not-lock-an-original-assertion ()
-  "A wrong generated input channel cannot block an already satisfied test."
-  (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) nil))
-            ((symbol-function 'llm-test--decision-frame)
-             (lambda (_) "{\"selected-window\":{\"buffer\":\"work\"}}"))
-            ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
-            ((symbol-function 'llm-decide)
-             (lambda (_ questions context)
-               (should (= (length questions) 5))
-               (should (string-match-p "Planner advice (revisable" context))
-               (should-not (string-match-p "assertion (LOCKED" context))
-               (list (cons 'work (make-llm-decision-bool :confidence 0.95))
-                       (cons 'verdict (make-llm-decision-choice
-                                    :choice 'verify :confidence 0.99))))))
-    (should (llm-test-result-passed-p
-             (llm-test--run-free-decision-test
-              nil nil "The work buffer is already selected." "Check work is selected."
-              '(:instructions "Inspect"
-                :stages ((:goal "Selected"
-                          :requirements ((buffer-input "guessed" ("test-1")))
-                          :actions ((verify "Work selected" "Check" nil))))))))))
-
-(ert-deftest llm-test-explicit-operations-and-derived-routes-differ ()
-  "Only source-named invocations have hard evidence contracts."
-  (let ((text "Use C-x b. Run list-buffers. Enter the observed token and confirm."))
-    (should (llm-test--mandatory-operation-p
-             '(key "C-x b" ("test-1")) "" text))
-    (should (llm-test--mandatory-operation-p
-             '(command "list-buffers" ("test-1")) "" text))
-    (dolist (r '((key "RET" ("test-1"))
-                 (command "switch-to-buffer" ("test-1"))
-                 (buffer-input "token" ("test-1"))
-                 (selected-buffer "*Buffer List*" ("test-1"))))
-      (should-not (llm-test--mandatory-operation-p r "" text)))))
-
-(ert-deftest llm-test-free-prerequisites-lock-assertions-and-survive-skip ()
-  "A premature model verdict cannot bypass evidence, even after a route skip."
-  (let ((calls 0) (selected nil))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-               (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-frame)
-               (lambda (_)
-                 (if selected
-                     "{\"selected-window\":{\"buffer\":\"work\"}}" "{}")))
-              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
-              ((symbol-function 'sit-for) (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-act)
-               (lambda (_ _) (setq selected t) "done"))
-              ((symbol-function 'llm-decide)
-               (lambda (_ questions context)
-                 (cl-incf calls)
-                 (if (< calls 3)
-                     (progn
-                       (should (= (length questions) 1))
-                       (should (string-match-p "assertion (LOCKED" context)))
-                   (should (= (length questions) 5)))
-                 ;; Deliberately return an unoffered verdict.  It must be ignored.
-                 (list (cons 'work (make-llm-decision-bool :confidence 0.95))
-                       (cons 'verdict
-                             (make-llm-decision-choice
-                              :choice 'verify :confidence 0.99))
-                       (cons 'action
-                             (make-llm-decision-choice
-                              :choice (if (= calls 1) 'skip 'a0)
-                              :confidence 0.95))))))
-      (should (llm-test-result-passed-p
-               (llm-test--run-free-decision-test
-                nil nil "" "Press C-x b. Check work selected."
-                '(:instructions "Select work"
-                  :stages ((:goal "Selected"
-                            :requirements ((key "C-x b" ("test-1")))
-                            :actions ((key "C-x b" "Select" nil "buffer")
-                                      (verify "Work selected" "Check" nil))))))))
-      (should selected)
-      (should (= calls 3)))))
-
-(ert-deftest llm-test-free-skip-advances-guidance-without-executing ()
-  "Skipping navigation leaves the assertion pending and inputs available."
-  (let ((executed nil) (calls 0))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-               (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-frame) (lambda (_) "{}"))
-              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
-              ((symbol-function 'sit-for) (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-act)
-               (lambda (_ action) (push (cadr action) executed) "typed"))
-              ((symbol-function 'llm-decide)
-               (lambda (_ questions context)
-                 (cl-incf calls)
-                 (when (= calls 2)
-                   (should-not executed)
-                   (should (string-match-p
-                            "NEXT SUGGESTED operation.*(buffer-input" context))
-                   (should (assq 'a0
-                                 (llm-question-choice-choices
-                                  (car (last questions))))))
-                 (list (cons 'work (make-llm-decision-bool :confidence 0.95))
-                       (cons 'verdict
-                             (make-llm-decision-choice
-                              :choice (if (= calls 3) 'verify 'continue)
-                              :confidence 0.95))
-                       (cons 'action
-                             (make-llm-decision-choice
-                              :choice (if (= calls 1) 'skip 'a1)
-                              :confidence 0.95))))))
-      (should (llm-test-result-passed-p
-               (llm-test--run-free-decision-test
-                nil nil "" ""
-                '(:instructions "Already at the beginning; enter text"
-                  :stages ((:goal "Text entered"
-                            :actions
-                            ((command beginning-of-buffer "Anchor" nil "buffer")
-                             (buffer-input "wanted" "Type" nil "buffer")
-                             (verify "Wanted visible" "Check" nil))))))))
-      (should (equal executed '("wanted")))
-      (should (= calls 3)))))
-
-(ert-deftest llm-test-catalog-extension-rejects-elisp-and-assertions ()
-  "Chat catalog responses cannot add evaluation or modify verification goals."
-  (dolist (item '((:kind "command" :value "eval-expression"
-                         :description "Eval" :context "buffer")
-                 (:kind "verify" :value "Changed assertion"
-                        :description "Change" :context "buffer")
-                 (:kind "buffer-input" :value "text"
-                        :description "Missing context")))
-    (cl-letf (((symbol-function 'llm-capabilities)
-               (lambda (_) '(json-response)))
-              ((symbol-function 'llm-chat-async)
-               (lambda (_ _ success _)
-                 (funcall success (json-serialize `(:actions ,(vector item))))))
-              ((symbol-function 'llm-test--planning-reference)
-               (lambda (&rest _) '(:commands ("eval-expression"))))
-              ((symbol-function 'llm-test--decision-key-actions)
-               (lambda (_) nil)))
-      (should-error (llm-test--extend-decision-catalog nil nil "")))))
-
-(ert-deftest llm-test-free-plan-declares-unknown-input ()
-  "A runtime input declaration is preserved but is never executable."
-  (let* ((llm-test-free-decision-actions t)
-         (plan (llm-test--parse-action-plan
-                "{\"instructions\":\"Discover token\",\"stages\":[{\"goal\":\"Accepted\",\"actions\":[{\"kind\":\"request-input\",\"value\":\"Visible token\",\"description\":\"Enter token\",\"context\":\"minibuffer\",\"optional\":false}],\"checks\":[\"Accepted\"]}]}"))
-         (action (car (plist-get (car (plist-get plan :stages)) :actions))))
-    (should (eq (car action) 'request-input))
-    (should-not (llm-test--free-action-applicable-p
-                 action '((minibuffer . ((active . t))))))))
-
-(ert-deftest llm-test-catalog-extension-retains-valid-proposals ()
-  "An invented command does not discard a valid runtime input proposal."
-  (cl-letf (((symbol-function 'llm-capabilities)
-             (lambda (_) '(json-response)))
-            ((symbol-function 'llm-test--planning-reference)
-             (lambda (&rest _) '(:commands ("next-line"))))
-            ((symbol-function 'llm-test--decision-key-actions)
-             (lambda (_) nil))
-            ((symbol-function 'llm-chat-async)
-             (lambda (_ prompt success _)
-               (should-not (llm-chat-prompt-tools prompt))
-               (funcall success
-                        "{\"actions\":[{\"kind\":\"command\",\"value\":\"invented\",\"description\":\"Bad\",\"context\":\"buffer\"},{\"kind\":\"minibuffer-input\",\"value\":\"runtime-token\",\"description\":\"Enter observed token\",\"context\":\"minibuffer\"}]}"))))
-    (should (equal (llm-test--extend-decision-catalog nil nil "")
-                   '((minibuffer-input "runtime-token"
-                                       "Enter observed token" nil "minibuffer"))))))
-
-(ert-deftest llm-test-free-agent-resumes-after-catalog-expansion ()
-  "Missing runtime input is requested as choices and then executed by decisions."
-  (let ((typed nil) (calls 0) (requests 0))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-               (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-frame)
-               (lambda (_) (if typed "{\"message\":\"entered\"}" "{}")))
-              ((symbol-function 'llm-test--decision-key-actions)
-               (lambda (_) nil))
-              ((symbol-function 'llm-test--planner-provider)
-               (lambda (&optional _) 'planner))
-              ((symbol-function 'llm-test--extend-decision-catalog)
-               (lambda (provider _ _)
-                 (should (eq provider 'planner))
-                 (cl-incf requests)
-                 '((buffer-input "observed-value" "Copy visible value" nil "buffer"))))
-              ((symbol-function 'llm-test--decision-act)
-               (lambda (_ a) (setq typed (cadr a)) "typed"))
-              ((symbol-function 'sit-for) (lambda (&rest _) nil))
-              ((symbol-function 'llm-decide)
-               (lambda (_ questions _)
-                 (cl-incf calls)
-                 (when (= calls 2)
-                   (should (string-match-p
-                            "EXACT literal \"observed-value\""
-                            (cdar (llm-question-choice-choices (car (last questions)))))))
-                 (list (cons 'work (make-llm-decision-bool :confidence 0.95))
-                       (cons 'verdict
-                             (make-llm-decision-choice
-                              :choice (if typed 'verify 'continue) :confidence 0.95))
-                       (cons 'action
-                             (make-llm-decision-choice
-                              :choice (if (= calls 1) 'extend 'a0)
-                              :confidence 0.05))))))
-      (should (llm-test-result-passed-p
-               (llm-test--run-free-decision-test
-                nil nil "" ""
-                '(:instructions "Copy a visible runtime value"
-                  :stages ((:goal "Copied"
-                            :actions ((request-input "Visible value" "Discover" nil "buffer")
-                                      (verify "Copied" "Check" nil))))))))
-      (should (equal typed "observed-value"))
-      (should (= requests 1))
-      (should (= calls 3)))))
-
-(ert-deftest llm-test-free-run-retains-explicit-planner-provider ()
-  "Runtime catalog requests retain the provider passed to the test runner."
-  (let ((llm-test-plan-decision-actions t)
-        (llm-test-free-decision-actions t)
-        (llm-test-planner-provider nil)
-        (process-environment (copy-sequence process-environment)))
-    (setenv "LLM_TEST_PLANNER_PROVIDER_ELISP" nil)
-    (cl-letf (((symbol-function 'llm-test--resolve-debug) (lambda () nil))
-              ((symbol-function 'llm-test--decision-provider) (lambda () 'decision))
-              ((symbol-function 'llm-test--plan-decision-actions)
-               (lambda (provider &rest _)
-                 (should (eq provider 'explicit))
-                 '(:instructions "Test" :stages nil)))
-              ((symbol-function 'llm-test--audit-action-plan) (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--run-decision-test)
-               (lambda (&rest _)
-                 (should (eq (llm-test--planner-provider) 'explicit))
-                 (make-llm-test-result :passed-p t :reason "done"))))
-      (should (llm-test-result-passed-p
-               (llm-test--run-test 'explicit nil ""
-                                   (make-llm-test-spec :description "Test")))))))
-
-(ert-deftest llm-test-free-work-and-assertions-share-one-request ()
-  "Original work gates assertions in the same request, before any pass or fail."
-  (let ((executed nil))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-               (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-frame) (lambda (_) "{}"))
-              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
-              ((symbol-function 'sit-for) (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-act)
-               (lambda (_ action) (setq executed (cadr action)) "done"))
-              ((symbol-function 'llm-decide)
-               (lambda (_ questions _)
-                 (should (= (length questions) 5))
-                 (should (llm-question-bool-p (car questions)))
-                 (should (seq-every-p #'llm-question-bool-p (seq-take questions 3)))
-                 (should (seq-every-p #'llm-question-choice-p (seq-drop questions 3)))
-                 (list (cons 'work (make-llm-decision-bool :confidence (if executed 0.95 0.05)))
-                       (cons 'verdict
-                             (make-llm-decision-choice
-                              :choice 'verify
-                              :confidence 0.95))
-                       (cons 'action
-                             (make-llm-decision-choice :choice 'a0 :confidence 0.95))))))
-      (should (llm-test-result-passed-p
-               (llm-test--run-free-decision-test
-                nil nil "" ""
-                '(:instructions "Run mode even if text is already visible"
-                  :stages ((:goal "Configured"
-                            :actions ((command text-mode "Required setup" nil "buffer")
-                                      (verify "Text visible" "Check" nil))))))))
-      (should (eq executed 'text-mode)))))
-
-(ert-deftest llm-test-controller-results-ignore-ambient-print-limits ()
-  "UI print settings must not truncate data crossing the controller boundary."
-  (let ((file (make-temp-file "llm-test-print-result-"))
-        (print-level 1) (print-length 1))
-    (unwind-protect
-        (progn
-          (eval (read (llm-test--wrap-eval-with-tempfile
-                       "'((one two three) (four five six))" file)) t)
-          (should (equal (read (llm-test--read-eval-tempfile file))
-                         '((one two three) (four five six)))))
-      (delete-file file))))
-
 (ert-deftest llm-test-native-catalog-uses-selected-ui-buffer ()
   "Bindings come from the selected Org buffer and then the active minibuffer."
   (let ((info (llm-test--start-emacs)))
@@ -793,231 +575,6 @@ function concatenates them into a single string."
             (should-not (seq-some (lambda (b) (equal (cdr b) "org-todo")) bindings))))
       (llm-test--stop-emacs info))))
 
-(ert-deftest llm-test-visible-window-focus-is-contextual ()
-  "Focus choices name visible targets and disappear during prompt input."
-  (let ((frame '((selected-window (number . 0) (buffer . "body"))
-                 (windows . [((number . 0) (buffer . "body"))
-                             ((number . 1) (buffer . "*Menu*"))]))))
-    (cl-letf (((symbol-function 'llm-test--decision-key-actions)
-               (lambda (_) nil)))
-      (let ((catalog (seq-filter
-                      (lambda (a) (eq (car a) 'focus-window))
-                      (llm-test--free-action-catalog nil nil nil frame))))
-        (should (= (length catalog) 1))
-        (should (equal (seq-take (car catalog) 2) '(focus-window 1)))
-        (should (string-match-p "\\*Menu\\*"
-                                (llm-test--free-action-label (car catalog) frame))))
-      (setf (alist-get 'minibuffer frame) '((active . t)))
-      (should-not (llm-test--free-action-catalog nil nil nil frame)))))
-
-(ert-deftest llm-test-selection-uses-its-active-controls ()
-  "A widget's active map scopes movement and disallows pasted body text."
-  (let ((frame '((selection-active . t)
-                 (selection-controls (n . "widget-next")
-                                     (RET . "widget-confirm"))
-                 (selected-window (number . 0) (buffer . "widget")))))
-    (should (llm-test--free-action-applicable-p
-             '(key "n" "Move selection" nil "buffer") frame))
-    (should-not (llm-test--free-action-applicable-p
-                 '(key "C-n" "Guessed selection movement" nil "buffer") frame))
-    (should-not (llm-test--free-action-applicable-p
-                 '(buffer-input "Title" "Paste" nil "buffer") frame))
-    (should (llm-test--free-action-applicable-p
-             '(key "C-g" "Cancel" nil "buffer") frame))))
-
-(ert-deftest llm-test-history-bounds-snapshots-preserves-events ()
-  "Older visual snapshots may be omitted, while action and phase proof remains."
-  (let* ((history (append
-                   (cl-loop for i from 12 downto 1
-                            collect (format "Milestone %d observed visible state: old" i))
-                   '("Action (key RET) => done"
-                     "UI input/status transition: prompt closed"
-                     "Verify original assertion")))
-         (context (llm-test--free-history-context history)))
-    (should (= 8 (length (seq-filter
-                         (lambda (line) (string-prefix-p "Milestone " line))
-                         (split-string context "\n")))))
-    (should (string-match-p "Action (key RET)" context))
-    (should (string-match-p "prompt closed" context))
-    (should (string-match-p "Verify original assertion" context))))
-
-(ert-deftest llm-test-wait-observes-without-reissuing-a-command ()
-  "A bounded wait preserves async progress and stays out of input phases."
-  (let ((waited nil))
-    (cl-letf (((symbol-function 'sit-for)
-               (lambda (seconds) (setq waited seconds))))
-      (should (stringp (llm-test--decision-act nil '(wait 3))))
-      (should (= waited 3))
-      (should-error (llm-test--decision-act nil '(wait 120))))
-    (should (llm-test--free-action-applicable-p '(wait 3) nil))
-    (dolist (frame '(((minibuffer (active . t)))
-                     ((selection-active . t))
-                     ((input-request . t))
-                     ((isearch-active . t))))
-      (should-not (llm-test--free-action-applicable-p '(wait 3) frame)))
-    (should (string-match-p
-             "Agent Running"
-             (prin1-to-string
-              (llm-test--free-observation
-               '((windows ((header-line . "Agent Running"))))))))))
-
-(ert-deftest llm-test-history-bounds-large-frames-preserves-action-evidence ()
-  "A few huge visible frames cannot exhaust the context's history allocation."
-  (let* ((llm-test-free-history-snapshot-budget 150)
-         (history
-          (list "Milestone 2 observed visible state: current"
-                (concat "Milestone 1 observed visible state: " (make-string 200 ?x))
-                "Action (key RET): title accepted"
-                "Verify original assertion"))
-         (context (llm-test--free-history-context history)))
-    (should (string-match-p "current" context))
-    (should-not (string-match-p "xxxxxxxx" context))
-    (should (string-match-p "title accepted" context))
-    (should (string-match-p "Verify original assertion" context))))
-
-(ert-deftest llm-test-evidence-verdict-requires-support-without-contradiction ()
-  "Unknown, conflicting and missing evidence cannot produce a verdict."
-  (let ((yes (make-llm-decision-bool :confidence 0.95))
-        (no (make-llm-decision-bool :confidence 0.05))
-        (unknown (make-llm-decision-bool :confidence 0.5)))
-    (should (eq 'verify (llm-decision-choice-choice
-                        (llm-test--free-evidence-verdict yes no))))
-    (should (eq 'fail (llm-decision-choice-choice
-                      (llm-test--free-evidence-verdict no yes))))
-    (should-not (llm-test--free-evidence-verdict yes yes))
-    (should-not (llm-test--free-evidence-verdict no no))
-    (should-not (llm-test--free-evidence-verdict unknown no))
-    (should-not (llm-test--free-evidence-verdict yes nil))))
-
-(ert-deftest llm-test-planned-waits-repeat-without-reissuing-work ()
-  "An unchanged async frame may be observed repeatedly with a planned wait."
-  (let ((waits 0) (llm-test-decision-max-actions 5))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
-              ((symbol-function 'llm-test--decision-frame) (lambda (_) "{}"))
-              ((symbol-function 'sit-for) (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-act)
-               (lambda (_ action)
-                 (should (equal (seq-take action 2) '(wait 3)))
-                 (cl-incf waits) "Waited"))
-              ((symbol-function 'llm-decide)
-               (lambda (_ questions _)
-                 (when (< waits 3)
-                   (should (assq 'a0 (llm-question-choice-choices
-                                     (car (last questions))))))
-                 (list
-                  (cons 'work (make-llm-decision-bool
-                               :confidence (if (= waits 3) 0.95 0.05)))
-                  (cons 'supported (make-llm-decision-bool :confidence 0.95))
-                  (cons 'contradicted (make-llm-decision-bool :confidence 0.05))
-                  (cons 'action (make-llm-decision-choice
-                                 :choice 'a0 :confidence 0.95))))))
-      (should (llm-test-result-passed-p
-               (llm-test--run-free-decision-test
-                nil nil "" "Wait for the job. Verify completion."
-                '(:instructions "Observe job"
-                  :stages ((:goal "Completed job" :requirements nil
-                            :actions ((wait 3 "Observe" nil "buffer")
-                                      (verify "Complete" "Check" nil)))))))))
-    (should (= waits 3))))
-
-(ert-deftest llm-test-action-check-defers-an-edit-until-navigation ()
-  "A rejected edit changes no UI and is offered again after its target changes."
-  (let ((llm-test-free-check-actions t) (llm-test-decision-max-actions 5)
-        (first nil) (edited nil) (checks 0))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
-              ((symbol-function 'sit-for) (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-frame)
-               (lambda (_)
-                 (format "{\"selected-window\":{\"number\":0},\"windows\":[{\"number\":0,\"point-line-text\":%S}]}"
-                         (if first "First" "Second"))))
-              ((symbol-function 'llm-test--decision-act)
-               (lambda (_ action)
-                 (if (eq (car action) 'key) (setq first t)
-                   (should first) (setq edited t)) "Done"))
-              ((symbol-function 'llm-decide)
-               (lambda (_ questions _)
-                 (if (eq (llm-question-name (car questions)) 'appropriate)
-                     (progn
-                       (cl-incf checks)
-                       (list (cons 'appropriate
-                                   (make-llm-decision-bool
-                                    :confidence (if (= checks 1) 0.05 0.95)))))
-                   (list
-                    (cons 'work (make-llm-decision-bool
-                                 :confidence (if edited 0.95 0.05)))
-                    (cons 'supported (make-llm-decision-bool :confidence 0.95))
-                    (cons 'contradicted (make-llm-decision-bool :confidence 0.05))
-                    (cons 'action (make-llm-decision-choice
-                                   :choice 'a0 :confidence 0.95)))))))
-      (should (llm-test-result-passed-p
-               (llm-test--run-free-decision-test
-                nil nil "" "Demote First, then verify the edit."
-                '(:instructions "Edit First"
-                  :stages ((:goal "First demoted" :requirements nil
-                            :actions ((command org-demote-subtree "Demote First" nil "buffer")
-                                      (key "C-n" "Navigate to First" nil "buffer")
-                                      (verify "First demoted" "Check" nil)))))))))
-    (should edited)
-    (should (= checks 3))))
-
-(ert-deftest llm-test-progress-check-does-not-block-a-later-negative-assertion ()
-  "A generated input checkpoint cannot force judgment before its requested edit."
-  (let* ((llm-test-free-decision-actions t) (llm-test-decision-max-actions 8)
-         (typed nil) (done nil)
-         (plan
-          (llm-test--parse-stage-plan
-           '(("instructions" . "Type, edit, judge original check")
-             ("stages" .
-              ((("goal" . "Type the heading") ("requirements" . nil)
-                ("actions" . ((("kind" . "input") ("value" . "* TODO Item")
-                                ("description" . "Type heading")
-                                ("context" . "buffer"))))
-                ("checks" . ((("text" . "Heading says TODO")
-                               ("role" . "progress") ("source" . ("test-1"))))))
-               (("goal" . "Mark DONE and judge original assertion")
-                ("requirements" . nil)
-                ("actions" . ((("kind" . "command") ("value" . "org-todo")
-                                ("description" . "Mark the heading DONE")
-                                ("context" . "buffer"))))
-                ("checks" . ((("text" . "Heading still says TODO")
-                               ("role" . "assertion")
-                               ("source" . ("test-2"))))))))))))
-    (should (eq 'progress
-                (car (cadr (plist-get (car (plist-get plan :stages)) :actions)))))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
-              ((symbol-function 'sit-for) (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-frame) (lambda (_) "{}"))
-              ((symbol-function 'llm-test--decision-act)
-               (lambda (_ action)
-                 (if (eq (car action) 'buffer-input) (setq typed t)
-                   (should typed) (setq done t)) "Done"))
-              ((symbol-function 'llm-decide)
-               (lambda (_ questions _)
-                 (let* ((verdict (seq-find
-                                  (lambda (q) (eq (llm-question-name q) 'verdict))
-                                  questions))
-                        (progress (assq 'complete (llm-question-choice-choices verdict))))
-                   (list
-                    (cons 'work (make-llm-decision-bool
-                                 :confidence (if done 0.95 0.05)))
-                    (cons 'supported (make-llm-decision-bool :confidence 0.05))
-                    (cons 'contradicted (make-llm-decision-bool :confidence 0.95))
-                    (cons 'verdict (make-llm-decision-choice
-                                    :choice (if (and progress typed) 'complete 'continue)
-                                    :confidence 0.95))
-                    (cons 'action (make-llm-decision-choice
-                                   :choice 'a0 :confidence 0.95)))))))
-      (should-not
-       (llm-test-result-passed-p
-        (llm-test--run-free-decision-test
-         nil nil "" "Type the heading, then mark it DONE.\nCheck that it still says TODO."
-         plan))))
-    (should typed)
-    (should done)))
-
 (ert-deftest llm-test-frame-includes-visible-line-prefixes ()
   "Display-only hierarchy indentation is visible without changing stored text."
   (let ((info (llm-test--start-emacs)))
@@ -1028,30 +585,60 @@ function concatenates them into a single string."
                    (insert \"parent\\nchild\\n\")
                    (put-text-property 8 14 'line-prefix \"   \"))")
           (let* ((frame (json-parse-string (llm-test--decision-frame info)
-                                          :object-type 'alist :array-type 'list))
+                                           :object-type 'alist :array-type 'list))
                  (window (car (alist-get 'windows frame))))
             (should (member "   child\n" (append (alist-get 'lines window) nil)))
             (should (eq t (alist-get 'display-transformed window))))
           (should (equal "\"parent\\nchild\\n\""
-                         (llm-test--eval-in-emacs info "(with-current-buffer \"prefixes\" (buffer-substring-no-properties (point-min) (point-max)))"))))
+                         (llm-test--eval-in-emacs
+                          info "(with-current-buffer \"prefixes\" (buffer-substring-no-properties (point-min) (point-max)))"))))
       (llm-test--stop-emacs info))))
 
 (ert-deftest llm-test-focus-selects-only-the-observed-live-window ()
-  "Native focus changes selection and rejects a stale target after layout change."
+  "Native focus skips *Warnings*, selects live targets, and rejects stale ones."
   (let ((info (llm-test--start-emacs)))
     (unwind-protect
         (progn
           (llm-test--eval-in-emacs
-           info "(progn (switch-to-buffer \"first\")
-                   (set-window-buffer (split-window-right)
-                                      (get-buffer-create \"second\")))")
+           info "(progn (switch-to-buffer \"*Warnings*\")
+                   (set-window-buffer (split-window-right) (get-buffer-create \"first\"))
+                   (set-window-buffer (split-window-below) (get-buffer-create \"second\")))")
+          (let* ((frame (json-parse-string (llm-test--decision-frame info)
+                                           :object-type 'alist :array-type 'list))
+                 (wins (alist-get 'windows frame))
+                 (second-win (seq-find (lambda (w) (equal (alist-get 'buffer w) "second")) wins)))
+            (should-not (seq-some (lambda (w) (equal (alist-get 'buffer w) "*Warnings*")) wins))
+            (should second-win)
+            (llm-test--decision-act
+             info (make-llm-test--action :kind 'focus-window
+                                         :value (alist-get 'number second-win)
+                                         :description "Select second" :context "window"
+                                         :buffer "second"))
+            (should (equal "\"second\"" (llm-test--eval-in-emacs
+                                         info "(buffer-name (window-buffer))")))
+            (llm-test--eval-in-emacs info "(delete-other-windows)")
+            (should-error
+             (llm-test--decision-act
+              info (make-llm-test--action :kind 'focus-window :value 1
+                                          :description "Stale" :context "window"
+                                          :buffer "first")))))
+      (llm-test--stop-emacs info))))
+
+(ert-deftest llm-test-buffer-input-uses-atomic-change-group ()
+  "Typing more than 20 chars via buffer-input undoes in a single undo call."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (progn
+          (llm-test--eval-in-emacs
+           info "(progn (switch-to-buffer \"undo-test\") (text-mode))")
           (llm-test--decision-act
-           info '(focus-window 1 "Select second" nil "window" "second"))
-          (should (equal "\"second\"" (llm-test--eval-in-emacs
-                                      info "(buffer-name (window-buffer))")))
-          (llm-test--eval-in-emacs info "(delete-other-windows)")
-          (should-error (llm-test--decision-act
-                         info '(focus-window 1 "Stale" nil "window" "first"))))
+           info (make-llm-test--action :kind 'buffer-input
+                                       :value "This is a single buffer input exceeding twenty characters."
+                                       :description "Type long text" :context "buffer"))
+          (llm-test--eval-in-emacs info "(with-current-buffer \"undo-test\" (undo))")
+          (should (equal "\"\""
+                         (llm-test--eval-in-emacs
+                          info "(with-current-buffer \"undo-test\" (buffer-string))"))))
       (llm-test--stop-emacs info))))
 
 (ert-deftest llm-test-key-notation-canonicalizes-equivalent-events ()
@@ -1059,301 +646,6 @@ function concatenates them into a single string."
   (dolist (key '("Enter" "Return" "C-m" "RET"))
     (should (equal (llm-test--canonical-key key) "RET")))
   (should (equal (llm-test--canonical-key "M-0") "M-0")))
-
-(ert-deftest llm-test-stage-retains-dismissed-prompt-evidence ()
-  "Verification retains observed input after confirming closes the prompt."
-  (let ((closed nil) (calls 0))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-               (lambda (&rest _) nil))
-              ((symbol-function 'llm-test--decision-frame)
-               (lambda (_)
-                 (if closed
-                     "{\"minibuffer\":{\"active\":false}}"
-                   "{\"minibuffer\":{\"active\":true,\"input\":\"completed-name\"}}")))
-              ((symbol-function 'llm-test--decision-act)
-               (lambda (_ _) (setq closed t) "confirmed"))
-              ((symbol-function 'sit-for) (lambda (&rest _) nil))
-              ((symbol-function 'llm-decide)
-               (lambda (_ _ context)
-                 (cl-incf calls)
-                 (when closed
-                   (should (string-match-p
-                            "after operation 0: observed minibuffer.*completed-name"
-                            context))
-                   (should (string-match-p
-                            (regexp-quote
-                             "CURRENT frame:\n{\"minibuffer\":{\"active\":false}}")
-                            context)))
-                 (list (cons 'action
-                             (make-llm-decision-choice
-                              :choice (if closed 'v0 'execute)
-                              :confidence 0.95))))))
-      (should
-       (llm-test-result-passed-p
-        (llm-test--run-decision-test
-         nil nil "" ""
-         '(:instructions "Confirm and inspect prior completion"
-           :stages ((:goal "Completion confirmed"
-                     :actions ((key "RET" "Confirm" nil "minibuffer")
-                               (verify "Input was completed" "Check" nil))))))))
-      (should (= calls 2)))))
-
-(ert-deftest llm-test-stage-verification-choices-are-exclusive ()
-  "Simultaneously true assertions must not compete for selection confidence."
-  (let ((calls 0))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-               (lambda (&rest _) "\"{}\""))
-              ((symbol-function 'llm-decide)
-               (lambda (_ questions _context)
-                 (let* ((choices (llm-question-choice-choices (car questions)))
-                        (name (intern (format "v%d" calls))))
-                   (should (= (length choices) 3))
-                   (should (assq name choices))
-                   (cl-incf calls)
-                   (list (cons 'action (make-llm-decision-choice
-                                        :choice name :confidence 0.95)))))))
-      (should (llm-test-result-passed-p
-               (llm-test--run-decision-test
-                nil nil "" ""
-                '(:instructions "Verify both"
-                  :stages ((:goal "Both facts"
-                            :actions ((verify "A" "Check A" nil)
-                                      (verify "B" "Check B" nil))))))))
-      (should (= calls 2)))))
-
-(ert-deftest llm-test-stage-skips-absent-prompt-responses ()
-  "A conditional confirmation cannot become a newline in the main buffer."
-  (let ((calls 0))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-               (lambda (&rest _) "\"{\\\"minibuffer\\\":{\\\"active\\\":false}}\""))
-              ((symbol-function 'llm-test--decision-act)
-               (lambda (&rest _) (ert-fail "Executed an absent prompt reply")))
-              ((symbol-function 'llm-decide)
-               (lambda (_ questions _context)
-                 (cl-incf calls)
-                 (when (= calls 1)
-                   (should-not
-                    (assq 'execute (llm-question-choice-choices
-                                    (car questions)))))
-                 (list (cons 'action (make-llm-decision-choice
-                                      :choice (if (= calls 1) 'skip 'v0)
-                                      :confidence 0.95))))))
-      (should
-       (llm-test-result-passed-p
-        (llm-test--run-decision-test
-         nil nil "" ""
-         '(:instructions "Confirm if prompted"
-           :stages ((:goal "Action complete"
-                     :actions ((key "RET" "Confirm" t "minibuffer")
-                               (verify "Action complete" "Check" nil nil)))))))))))
-
-(ert-deftest llm-test-stage-unavailable-evidence-hands-off ()
-  "Unavailable evidence must not become an observed contradiction."
-  (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-             (lambda (&rest _) "\"{}\""))
-            ((symbol-function 'llm-decide)
-             (lambda (&rest _)
-               (list (cons 'action (make-llm-decision-choice
-                                    :choice 'unobserved :confidence 0.95))))))
-	   (should-not
-	    (llm-test--run-decision-test
-	     nil nil "" "" '(:instructions "Inspect"
-					   :stages ((:goal "Inspect"
-							   :actions ((verify "Hidden fact" "Check" nil)))))))))
-
-(ert-deftest llm-test-planner-rejects-omitted-setup-mode ()
-  "Mentioning a different mode must not satisfy an explicit setup requirement."
-  (cl-letf (((symbol-function 'llm-capabilities)
-             (lambda (_) '(json-response)))
-            ((symbol-function 'llm-chat-async)
-             (lambda (_provider _prompt success _error)
-               (funcall success
-                        "{\"instructions\":\"Enable mode\",\"stages\":[{\"goal\":\"Mode active\",\"actions\":[{\"kind\":\"command\",\"value\":\"fido-mode\",\"description\":\"Enable Fido\",\"optional\":false}],\"checks\":[\"Fido active\"]}]}")
-               nil)))
-    (should-error (llm-test--plan-decision-actions nil "Enable ido-mode" ""))))
-
-(ert-deftest llm-test-action-plan-requires-schema-capability ()
-  "Do not silently omit the schema for a provider without support."
-  (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) nil)))
-    (should-error (llm-test--plan-decision-actions nil "setup" "test"))))
-
-(ert-deftest llm-test-action-plan-rejects-invalid-actions ()
-  "Reject Elisp, malformed commands, and plans without assertions."
-  (dolist (action '((:kind "eval" :value "(erase-buffer)" :description "Erase")
-                    (:kind "command" :value "foo) (bar" :description "Bad")
-                    (:kind "command" :value "eval-expression" :description "Eval")
-                    (:kind "text" :value "hello" :description "Old input")))
-    (should-error
-     (llm-test--parse-action-plan
-      (json-serialize
-       `(:instructions "Do the test" :actions
-                       ,(vector action '(:kind "verify" :value "done"
-                                         :description "Verify")))))))
-  (should-error
-   (llm-test--parse-action-plan
-    "{\"instructions\":\"Type\",\"actions\":[{\"kind\":\"buffer-input\",\"value\":\"x\",\"description\":\"Type\"}]}")))
-
-(ert-deftest llm-test-plan-verifies-all-assertions-with-history ()
-  "Each assertion is judged separately and later decisions see the history."
-  (let* ((plan '(:instructions "Type then verify both facts"
-                 :actions ((buffer-input "abc" "Type abc")
-                           (verify "Text visible" "Check text")
-                           (verify "No newline" "Check newline"))))
-         (answers (list (make-llm-decision-choice :choice 'a0 :confidence 0.9)
-                        (make-llm-decision-choice :choice 'a1 :confidence 0.9)
-                        (make-llm-decision-bool :confidence 0.95)
-                        (make-llm-decision-choice :choice 'a1 :confidence 0.9)
-                        (make-llm-decision-bool :confidence 0.95)))
-         (contexts nil) (executed nil))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-               (lambda (&rest _) (prin1-to-string "frame")))
-              ((symbol-function 'llm-test--decision-act)
-               (lambda (_ action) (push action executed) "typed"))
-              ((symbol-function 'llm-decide)
-               (lambda (_ questions context)
-                 (push context contexts)
-                 (list (cons (llm-question-name (car questions))
-                             (pop answers))))))
-      (let ((result (llm-test--run-decision-test nil nil "setup" "test" plan)))
-        (should (llm-test-result-passed-p result))
-        (should (= (length executed) 1))
-        (should (= (length contexts) 5))
-        (should (string-match-p "Text visible.*probability 0.95" (car contexts)))
-        (should (string-match-p "buffer-input" (car contexts)))))))
-
-(ert-deftest llm-test-action-plan-accepts-single-json-fence ()
-  "Accept the formatting sometimes added by chat planners."
-  (let ((json "{\"instructions\":\"Check\",\"actions\":[{\"kind\":\"verify\",\"value\":\"ok\",\"description\":\"Check\"}]}"))
-    (should (equal (llm-test--parse-action-plan json)
-                   (llm-test--parse-action-plan
-                    (concat "```json\n" json "\n```"))))
-    (should-error (llm-test--parse-action-plan (concat json " trailing")))))
-
-(ert-deftest llm-test-plan-filters-input-by-minibuffer-context ()
-  "Only offer typing actions in their corresponding input context."
-  (dolist (active '(nil t null))
-    (let ((plan '(:instructions "Select a buffer"
-                  :actions ((minibuffer-input "name" "Name")
-                            (buffer-input "text" "Text")
-                            (command switch-to-buffer "Switch")
-                            (verify "done" "Verify")
-                            (fail "wrong" "Fail")))))
-      (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-                 (lambda (&rest _)
-                   (prin1-to-string
-                    (format "{\"minibuffer\":{\"active\":%s}}"
-                            (pcase active ('null "null") ('nil "false") (_ "true"))))))
-                ((symbol-function 'llm-decide)
-                 (lambda (_ questions _context)
-                   (let ((labels (mapcar #'cdr
-                                         (llm-question-choice-choices
-                                          (car questions)))))
-                     (should (eq (and (seq-some
-                                       (lambda (label)
-                                         (string-prefix-p "minibuffer-input/" label))
-                                       labels) t) (eq active t)))
-                     (should (eq (and (seq-some
-                                       (lambda (label)
-                                         (string-prefix-p "buffer-input/" label))
-                                       labels) t) (not (eq active t)))))
-                   nil)))
-        (should-not (llm-test--run-decision-test nil nil "" "" plan))))))
-
-(ert-deftest llm-test-action-plan-expands-command-input-and-deduplicates ()
-  "Normalize command arguments and avoid duplicate verification deadlocks."
-  (let* ((check '(:kind "verify" :value "done" :description "Check"))
-         (plan (llm-test--parse-action-plan
-                (json-serialize
-                 `(:instructions "Select then inspect" :actions
-                   ,(vector '(:kind "switch-to-buffer" :value "test-wrap"
-                              :description "Switch") check check)))))
-         (actions (plist-get plan :actions)))
-    (should (equal (mapcar #'car actions)
-                   '(command minibuffer-input key verify)))
-    (should (eq (cadar actions) 'switch-to-buffer))
-    (should (equal (cadr (nth 1 actions)) "test-wrap"))))
-
-(ert-deftest llm-test-plan-rejected-verify-informs-next-decision ()
-  "A rejected Verify is recorded, suppressed, and followed by a Fail choice."
-  (let ((calls 0))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-               (lambda (&rest _) (prin1-to-string "frame")))
-              ((symbol-function 'llm-decide)
-               (lambda (_ questions context)
-                 (cl-incf calls)
-                 (pcase calls
-                   (1 (list (cons 'action (make-llm-decision-choice
-                                          :choice 'a0 :confidence 0.9))))
-                   (2 (list (cons 'verified (make-llm-decision-bool
-                                            :confidence 0.1))))
-                   (3
-                    (should (string-match-p "probability 0.1" context))
-                    (should (= (length (llm-question-choice-choices
-                                        (car questions))) 1))
-                    (list (cons 'action (make-llm-decision-choice
-                                         :choice 'a0 :confidence 0.9))))
-                   (_ (ert-fail "Unexpected additional decision"))))))
-      (let ((result (llm-test--run-decision-test
-                     nil nil "" ""
-                     '(:instructions "Inspect"
-                       :actions ((verify "Text wraps" "Check")
-                                 (fail "Text does not wrap" "Fail"))))))
-        (should-not (llm-test-result-passed-p result))
-        (should (= calls 3))))))
-
-(ert-deftest llm-test-plan-fail-is-terminal ()
-  "A chosen failure ends immediately without an overall pass judgment."
-  (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-             (lambda (&rest _) (prin1-to-string "frame")))
-            ((symbol-function 'llm-decide)
-             (lambda (&rest _)
-               (list (cons 'action (make-llm-decision-choice
-                                    :choice 'a1 :confidence 0.9))))))
-    (let ((result (llm-test--run-decision-test
-                   nil nil "setup" "test"
-                   '(:instructions "Inspect"
-                     :actions ((verify "Text wraps" "Check wrap")
-                               (fail "Text did not wrap" "Fail wrap"))))))
-      (should-not (llm-test-result-passed-p result))
-      (should (equal (llm-test-result-reason result) "Text did not wrap")))))
-
-(ert-deftest llm-test-decision-pending-setup-observes-selected-mode ()
-  "Running a major mode in the wrong buffer does not complete setup."
-  (let ((fundamental
-         "{\"selected-window\":{\"number\":0},\"windows\":[{\"number\":0,\"mode\":\"fundamental-mode\"}]}")
-        (text
-         "{\"selected-window\":{\"number\":0},\"windows\":[{\"number\":0,\"mode\":\"text-mode\"}]}"))
-    (should (equal (llm-test--decision-pending-setup
-                    '(text-mode) '("Run text-mode") fundamental)
-                   '(text-mode)))
-    (should-not (llm-test--decision-pending-setup
-                 '(text-mode) nil text))))
-
-(ert-deftest llm-test-decision-pending-minor-mode ()
-  "The requested minor mode must be active in the observed buffer."
-  (let ((inactive
-         "{\"selected-window\":{\"number\":0},\"windows\":[{\"number\":0,\"mode\":\"fundamental-mode\",\"minor-modes\":[]}]}")
-        (active
-         "{\"selected-window\":{\"number\":0},\"windows\":[{\"number\":0,\"mode\":\"fundamental-mode\",\"minor-modes\":[\"visual-line-mode\"]}]}"))
-    (should (equal (llm-test--decision-pending-setup
-                    '(visual-line-mode) '("Run visual-line-mode") inactive)
-                   '(visual-line-mode)))
-    (should-not (llm-test--decision-pending-setup
-                 '(visual-line-mode) nil active))))
-
-(ert-deftest llm-test-decision-setup-target-with-null-minibuffer ()
-  "Apply the requested major mode after entering the target buffer."
-  (let ((applied nil)
-        (frame
-         "{\"selected-window\":{\"number\":0,\"buffer\":\"test-buffer\"},\"windows\":[{\"number\":0,\"mode\":\"fundamental-mode\"}],\"minibuffer\":{\"active\":null}}"))
-    (cl-letf (((symbol-function 'llm-test--eval-in-emacs)
-               (lambda (_ _) (prin1-to-string frame)))
-              ((symbol-function 'llm-test--decision-act)
-               (lambda (_ action) (push action applied)))
-              ((symbol-function 'sit-for) (lambda (&rest _) nil)))
-      (llm-test--decision-complete-mode-setup
-       nil "Open \"test-buffer\" in text-mode." '(text-mode)))
-    (should (equal applied '((command text-mode))))))
 
 (ert-deftest llm-test-provider-from-elisp ()
   "Provider Elisp should evaluate to the constructed provider."
@@ -1740,27 +1032,42 @@ function concatenates them into a single string."
                    "B"))))
 
 (ert-deftest llm-test-chat-command-rejects-evaluation ()
-  "Removing the Lisp tool also excludes interactive evaluation commands."
+  "Async run-command tool rejects evaluation and shell commands via callback."
   (let* ((tools (llm-test--make-tools nil (list nil)))
          (command (seq-find (lambda (tool)
                               (equal (llm-tool-name tool) "run-command")) tools)))
     (dolist (name '("eval-expression" "pp-eval-expression" "ielm" "load-file"
-                    "switch-to-buffer) (eval-buffer"))
-      (should-error (funcall (llm-tool-function command) #'ignore name)))
+                    "shell-command" "switch-to-buffer) (eval-buffer"))
+      (let ((reply nil))
+        (funcall (llm-tool-function command) (lambda (r) (setq reply r)) name)
+        (should (and (stringp reply) (string-prefix-p "ERROR:" reply)))))
     (should (llm-test--user-command-p "org-todo"))))
 
 (ert-deftest llm-test-planner-rejects-unbound-key ()
-  "A provider ignoring the schema must not introduce invented keyboard text."
+  "Unbound route keys are dropped; unbound required keys fail validation."
   (cl-letf (((symbol-function 'llm-capabilities)
              (lambda (_) '(json-response)))
             ((symbol-function 'llm-test--planning-reference)
-             (lambda (&rest _) '(:commands ("next-line") :keys ("C-n"))))
+             (lambda (&rest _) '(:modes nil :commands ("next-line") :keys ("C-n") :docs "")))
             ((symbol-function 'llm-chat-async)
              (lambda (_provider _prompt success _error)
                (funcall success
-                        "{\"instructions\":\"Move\",\"stages\":[{\"goal\":\"Moved\",\"actions\":[{\"kind\":\"key\",\"value\":\"M- consulted <\",\"description\":\"Move\",\"optional\":false}],\"checks\":[\"Moved\"]}]}")
+                        "{\"instructions\":\"Move\",\"stages\":[{\"goal\":\"Moved\",\"actions\":[{\"kind\":\"key\",\"value\":\"C-c C-z\",\"description\":\"Move\",\"optional\":false,\"context\":\"buffer\"}],\"checks\":[{\"text\":\"Moved\",\"source\":[\"test-1\"]}],\"requirements\":[]}]}")
                nil)))
-    (should-error (llm-test--plan-decision-actions nil "" "" t))))
+    (let* ((plan (llm-test--plan-decision-actions nil "" "Move." t))
+           (actions (plist-get (car (plist-get plan :stages)) :actions)))
+      (should (= (length actions) 1))
+      (should (eq (llm-test--action-kind (car actions)) 'verify))))
+  (cl-letf (((symbol-function 'llm-capabilities)
+             (lambda (_) '(json-response)))
+            ((symbol-function 'llm-test--planning-reference)
+             (lambda (&rest _) '(:modes nil :commands ("next-line") :keys ("C-n") :docs "")))
+            ((symbol-function 'llm-chat-async)
+             (lambda (_provider _prompt success _error)
+               (funcall success
+                        "{\"instructions\":\"Move\",\"stages\":[{\"goal\":\"Moved\",\"actions\":[],\"checks\":[{\"text\":\"Moved\",\"source\":[\"test-1\"]}],\"requirements\":[{\"kind\":\"key\",\"value\":\"C-c C-z\",\"source\":[\"test-1\"]}]}]}")
+               nil)))
+    (should-error (llm-test--plan-decision-actions nil "" "Press C-c C-z." t))))
 
 (ert-deftest llm-test-minibuffer-input-preserves-literal-text ()
   "Completion keys must not consume spaces or punctuation in literal input."
@@ -1772,7 +1079,7 @@ function concatenates them into a single string."
                   (run-at-time 0 nil (lambda ()
                     (completing-read \"Value: \" nil))))")
           (sit-for 0.1)
-          (llm-test--decision-act info '(minibuffer-input "foo bar?" "Reply"))
+          (llm-test--decision-act info (make-llm-test--action :kind 'minibuffer-input :value "foo bar?" :description "Reply" :context "minibuffer"))
           (let* ((state (read (llm-test--eval-in-emacs
                               info llm-test--frame-state-elisp)))
                  (frame (json-parse-string state :object-type 'alist)))
@@ -1841,7 +1148,7 @@ function concatenates them into a single string."
                  (request (alist-get 'input-request frame)))
             (should (equal (alist-get 'kind request) "key"))
             (should (equal (alist-get 'prompt request) "Choose a or b")))
-          (llm-test--decision-act info '(key "a" "Answer"))
+          (llm-test--decision-act info (make-llm-test--action :kind 'key :value "a" :description "Answer" :context "key-prompt"))
           (sit-for 0.1)
           (let* ((state (read (llm-test--eval-in-emacs
                               info llm-test--frame-state-elisp)))
@@ -1881,7 +1188,7 @@ function concatenates them into a single string."
          (tools (llm-test--make-tools
                  '(:server-name "x" :socket-dir "/tmp")
                  suggestions))
-         (tool (seq-find (lambda (t) (equal (llm-tool-name t) "suggest-improvement"))
+         (tool (seq-find (lambda (tool) (equal (llm-tool-name tool) "suggest-improvement"))
                          tools)))
     (should tool)
     ;; Async tools take a callback as the first argument.

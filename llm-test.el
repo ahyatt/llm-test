@@ -68,88 +68,44 @@ from the `llm' package."
   :group 'llm-test)
 
 (defcustom llm-test-decision-provider nil
-  "Provider used to choose actions with `llm-decide'.
-When nil, use the existing chat agent.  A decision provider can also be
-set with `LLM_TEST_DECISION_PROVIDER_ELISP'."
+  "Provider used to run tests with a planned decision agent via `llm-decide'.
+When nil, use the chat tool agent.  A decision provider can also be set
+with `LLM_TEST_DECISION_PROVIDER_ELISP'."
   :type 'sexp
   :group 'llm-test)
 
-(defcustom llm-test-decision-min-confidence 0.35
-  "Minimum confidence required to execute a decision action."
-  :type 'number
-  :group 'llm-test)
-
-(defcustom llm-test-decision-max-actions 30
-  "Maximum decision actions before handing the test to the chat agent."
-  :type 'integer
-  :group 'llm-test)
-
-(defcustom llm-test-plan-decision-actions nil
-  "When non-nil, plan ordered user operations and milestone assertions.
-The chat provider plans before execution.  The decision provider then chooses
-operations and judges their results as the frame changes."
-  :type 'boolean
-  :group 'llm-test)
-
-(defcustom llm-test-free-decision-actions nil
-  "When non-nil, let decisions pursue milestones with alternative actions.
-Requires `llm-test-plan-decision-actions' and a decision provider.
-Planned actions are suggestions.  Native UI bindings are added dynamically."
-  :type 'boolean
-  :group 'llm-test)
-
-(defcustom llm-test-free-evidence-threshold 0.7
-  "Minimum Boolean evidence for free assertion verdicts and UI acceptance.
-Missing or ambiguous evidence permits further observation or recovery."
-  :type 'number
-  :group 'llm-test)
-
-(defcustom llm-test-free-check-actions nil
-  "When non-nil, independently check free action proposals before execution.
-The decision provider checks the actual target and input phase.  Declined
-proposals do not execute and are suppressed until the visible state changes."
-  :type 'boolean
-  :group 'llm-test)
-
-(defcustom llm-test-free-review-after-actions 12
-  "Review a free route after this many UI actions without goal/check progress.
-Observation waits do not count.  Reviews remain subject to their total budget."
-  :type 'natnum
-  :group 'llm-test)
-
-(defcustom llm-test-free-history-snapshot-budget 8000
-  "Character budget for past visual snapshots in free decision context.
-The current frame and all action, input-transition and judgment records remain.
-Full snapshots are retained in debug logs."
-  :type 'natnum
-  :group 'llm-test)
-
-(defcustom llm-test-decision-max-extensions 2
-  "Maximum requests to chat for missing decision actions during a test."
-  :type 'natnum
-  :group 'llm-test)
-
-(defcustom llm-test-free-action-min-confidence 0.0
-  "Minimum confidence for an applicable free-mode action or control signal.
-Several routes can be useful, so low separation does not imply missing actions.
-Assertion and prerequisite judgments still use
-`llm-test-decision-min-confidence'."
-  :type 'float
-  :group 'llm-test)
-
-(defcustom llm-test-decision-max-reviews 1
-  "Maximum planning-only progress reviews in a free decision test.
-Reviews can acknowledge an observed prerequisite or propose recovery actions.
-They cannot execute tools, bypass native facts, or change test assertions."
-  :type 'natnum
-  :group 'llm-test)
-
 (defcustom llm-test-planner-provider nil
-  "Chat provider for the initial decision action plan.
+  "Chat provider for planning decision actions.
 When nil, use the regular test chat provider.  Command-line tests may set
 `LLM_TEST_PLANNER_PROVIDER_ELISP' to a provider constructor expression."
   :type 'sexp
   :group 'llm-test)
+
+(defcustom llm-test-decision-max-actions 40
+  "Maximum decision actions per test before exhausting the action budget."
+  :type 'integer
+  :group 'llm-test)
+
+(defvar llm-test--decision-min-confidence 0.35
+  "Minimum confidence for decision verdicts and prerequisite judgments.")
+
+(defvar llm-test--evidence-threshold 0.7
+  "Minimum Boolean confidence for assertion evidence and UI acceptance.")
+
+(defvar llm-test--review-after-actions 12
+  "Trigger a progress review after this many actions without progress.")
+
+(defvar llm-test--history-snapshot-budget 8000
+  "Character budget for past visual snapshots in decision context.")
+
+(defvar llm-test--decision-max-extensions 2
+  "Maximum chat catalog-extension requests during a decision test.")
+
+(defvar llm-test--action-min-confidence 0.0
+  "Minimum confidence for selecting an applicable decision action.")
+
+(defvar llm-test--decision-max-reviews 1
+  "Maximum chat progress-review requests during a decision test.")
 
 (defun llm-test--planner-provider (&optional provider)
   "Return the planning provider, falling back to PROVIDER."
@@ -578,9 +534,11 @@ The YAML should contain a single group document with keys:
                (when (and map (not (bound-and-true-p isearch-mode)))
                  (map-keymap
                   (lambda (event command)
-                    (when (and (symbolp command) (commandp command))
-                      (puthash (key-description (vector event))
-                               (symbol-name command) controls)))
+                    (when (and (or (integerp event) (symbolp event))
+                               (symbolp command) (commandp command))
+                      (let ((desc (key-description (vector event))))
+                        (unless (string-match-p \"\\\\.\\\\.\" desc)
+                          (puthash desc (symbol-name command) controls)))))
                   map))
                controls))
              :key-bindings
@@ -984,13 +942,15 @@ characters) are left untouched, so existing call sites such as
         (setq prev-text is-text)))
     (mapconcat #'identity (nreverse result) " ")))
 
+(defconst llm-test--disallowed-command-regexp
+  "\\`\\(?:\\(?:pp-\\)?eval-\\|ielm\\'\\|load-\\(?:file\\|library\\)\\'\\|\\(?:async-\\)?shell-command\\(?:-on-region\\)?\\'\\|eshell\\'\\|shell\\'\\|term\\'\\|ansi-term\\'\\|byte-compile-file\\'\\)"
+  "Regexp matching non-UI evaluation, loading, and shell commands.")
+
 (defun llm-test--user-command-p (name)
-  "Return non-nil when NAME denotes a user command rather than Lisp execution."
+  "Return non-nil when NAME denotes an interactive user command."
   (and (stringp name)
-       (string-match-p "\\`[[:alnum:]-]+\\'" name)
-       (not (string-match-p
-             "\\`\\(?:\\(?:pp-\\)?eval-\\|ielm\\'\\|load-file\\'\\)"
-             name))))
+       (string-match-p "\\`[^[:space:]()\"'`;,]+\\'" name)
+       (not (string-match-p llm-test--disallowed-command-regexp name))))
 
 (defun llm-test--make-tools (emacs-info suggestions)
   "Create the list of `llm-tool' structs for the test agent.
@@ -1022,9 +982,10 @@ improvement suggestions from the agent."
 
    (make-llm-tool
     :function (lambda (callback command)
-                (unless (llm-test--user-command-p command)
-                  (error "Lisp evaluation must be supplied in initial setup"))
-                (futur-bind
+                (if (not (llm-test--user-command-p command))
+                    (funcall callback
+                             "ERROR: Lisp evaluation or shell commands are not allowed; supply programmatic setup in init-forms")
+                  (futur-bind
                  (llm-test--eval-in-emacs-async
                   emacs-info
                   (format
@@ -1041,7 +1002,7 @@ improvement suggestions from the agent."
                    (futur-done nil))
                  (lambda (err)
                    (funcall callback (format "ERROR: %s" err))
-                   (futur-done nil))))
+                   (futur-done nil)))))
     :name "run-command"
     :async t
     :description "Run an Emacs interactive command by name in the currently
@@ -1157,7 +1118,7 @@ this zero or more times during a test."
     :async t
     :description "Signal that the current test has PASSED.  Call this when you have verified the expected outcome."
     :args (list (list :name "reason" :type 'string
-                      :description "Explanation of why the test failed.")))
+                      :description "Explanation of why the test passed.")))
 
    (make-llm-tool
     :function (lambda (callback reason)
@@ -1187,23 +1148,36 @@ Every tool response includes a \"Frame state\" section at the end, which is a \
 JSON snapshot of the entire Emacs frame.  The JSON has this structure:
 
 {
-  \"selected-window\": {\"number\": <int>, \"buffer\": \"<buffer name>\"},
+  \"selected-window\": {\"number\": <int or null>, \"buffer\": \"<buffer name>\"},
   \"windows\": [
     {
       \"number\": <int>,
       \"buffer\": \"<buffer name>\",
       \"mode\": \"<major mode>\",
+      \"read-only\": true/null,
       \"minor-modes\": [\"<active minor mode>\", ...],
-      \"point\": <integer>,
+      \"point-min\": <int>, \"point-max\": <int>,
+      \"visible-start\": <int>, \"visible-end\": <int>,
+      \"display-transformed\": true/false,
+      \"highlights\": [{\"face\": \"<face>\", \"text\": \"<text>\"}, ...],
       \"lines\": [\"<visual line 1>\", \"<visual line 2>\", ...],
+      \"point\": <int>, \"point-line\": <int>, \"point-column\": <int>,
+      \"point-line-text\": \"<text of line at point>\",
       \"header-line\": \"<header line text>\"  // only when present
     }
   ],
+  \"input-request\": \"<single-key prompt>\" or null,
+  \"selection-active\": true/false,
+  \"selection-controls\": {\"<key>\": \"<command>\", ...},
   \"minibuffer\": {
     \"active\": true/false,
     \"prompt\": \"<prompt text>\",   // only when active
-    \"input\": \"<input so far>\"    // only when active
+    \"input\": \"<input so far>\",   // only when active
+    \"point-index\": <int>,           // only when active
+    \"input-length\": <int>,          // only when active
+    \"display\": \"<rendered text>\"  // only when active
   },
+  \"isearch-active\": true/null,
   \"message\": \"<echo area message>\" or null
 }
 
@@ -1294,6 +1268,54 @@ suggest-improvement to record it.  This is independent of pass/fail."
   "The result of running a single test."
   passed-p reason suggestions)
 
+(cl-defstruct llm-test--action
+  "One candidate user operation or assertion in a decision plan."
+  kind value description optional context source binding buffer)
+
+(defun llm-test--action-id (action)
+  "Return the (KIND VALUE) identity pair for ACTION."
+  (list (llm-test--action-kind action) (llm-test--action-value action)))
+
+(defun llm-test--strip-json-fences (text)
+  "Trim TEXT and remove any surrounding Markdown JSON code fences."
+  (let ((trimmed (string-trim text)))
+    (if (string-match
+         "\\````\\(?:json\\)?[[:space:]]*\\(\\(?:.\\|\n\\)*?\\)[[:space:]]*```\\'"
+         trimmed)
+        (match-string 1 trimmed)
+      trimmed)))
+
+(defun llm-test--chat-json-sync (provider prompt label &optional timeout)
+  "Call PROVIDER synchronously with PROMPT and return parsed JSON.
+LABEL names the operation in logs and error messages.
+TIMEOUT defaults to 45 seconds."
+  (let ((llm-warn-on-nonfree nil)
+        (response nil) (failure nil) (finished nil)
+        (request nil))
+    (setq request
+          (llm-chat-async
+           provider prompt
+           (lambda (value) (setq response value finished t))
+           (lambda (type message)
+             (setq failure (format "%s: %s" type message)
+                   finished t))))
+    (let ((deadline (+ (float-time) (or timeout 45))))
+      (while (and (not finished) (< (float-time) deadline))
+        (sit-for 0.1)))
+    (unless finished
+      (llm-cancel-request request)
+      (error "%s timed out after %d seconds" label (or timeout 45)))
+    (when failure
+      (error "%s failed: %s" label failure))
+    (unless (stringp response)
+      (error "%s returned no text" label))
+    (llm-test--log "[%s response] %s" label response)
+    (json-parse-string (llm-test--strip-json-fences response)
+                       :object-type 'alist
+                       :array-type 'list
+                       :false-object nil
+                       :null-object nil)))
+
 (defun llm-test--decision-key-actions (emacs-info)
   "Return bound key actions in the selected buffer of EMACS-INFO."
   (read
@@ -1301,129 +1323,55 @@ suggest-improvement to record it.  This is independent of pass/fail."
     emacs-info
     "(with-current-buffer (window-buffer (selected-window))
        (let ((actions nil)
-           (seen (make-hash-table :test 'equal))
-           (seen-commands (make-hash-table :test 'eq))
-           (maps (current-active-maps t)))
-       (dolist (map maps)
-         (unless (eq map global-map)
-           (dolist (entry (accessible-keymaps map))
-             (map-keymap
-              (lambda (event binding)
-                (when (and (symbolp binding) (commandp binding)
-                           (not (memq binding '(self-insert-command
-                                                 undefined ignore)))
-                           (< (length actions) 180))
-                  (let ((key (key-description
-                              (vconcat (car entry) (vector event)))))
-                    (unless (or (gethash key seen)
-                                (gethash binding seen-commands)
-                                (string-match-p \"[^ -~]\" key)
-                                (string-match-p \"\\\\.\\\\.\" key)
-                                (string-prefix-p \"<menu-bar>\" key)
-                                (string-prefix-p \"<tool-bar>\" key)
-                                (string-prefix-p \"<remap>\" key))
-                      (puthash key t seen)
-                      (puthash binding t seen-commands)
-                      (push (cons key (symbol-name binding)) actions)))))
-              (cdr entry)))))
-       (dolist (key '(\"C-x b\" \"C-x C-b\" \"C-x C-f\" \"C-x k\" \"C-x o\"
-                      \"C-x 0\" \"C-x 1\" \"C-x 2\" \"C-x 3\"
-                      \"M-x\" \"C-h m\" \"C-h f\" \"C-h k\" \"C-h b\" \"C-g\" \"C-x u\" \"C-/\"
-                      \"RET\" \"TAB\" \"DEL\" \"C-a\" \"C-e\"
-                      \"C-n\" \"C-p\" \"C-f\" \"C-b\"
-                      \"C-s\" \"C-r\" \"C-k\" \"C-w\" \"C-y\"
-                      \"M-<\" \"M->\"))
-         (let ((command (key-binding (kbd key))))
-           (when (and (symbolp command) (commandp command)
-                      (not (gethash key seen))
-                      (not (gethash command seen-commands)))
-             (puthash command t seen-commands)
-             (push (cons key (symbol-name command)) actions))))
-       (nreverse actions)))")))
+             (seen (make-hash-table :test 'equal))
+             (seen-commands (make-hash-table :test 'eq))
+             (maps (current-active-maps t)))
+         (dolist (map maps)
+           (unless (eq map global-map)
+             (dolist (entry (accessible-keymaps map))
+               (map-keymap
+                (lambda (event binding)
+                  (when (and (symbolp binding) (commandp binding)
+                             (not (memq binding '(self-insert-command
+                                                   undefined ignore)))
+                             (< (length actions) 180))
+                    (let ((key (key-description
+                                (vconcat (car entry) (vector event)))))
+                      (unless (or (gethash key seen)
+                                  (gethash binding seen-commands)
+                                  (string-match-p \"[^ -~]\" key)
+                                  (string-match-p \"\\\\.\\\\.\" key)
+                                  (string-prefix-p \"<menu-bar>\" key)
+                                  (string-prefix-p \"<tool-bar>\" key)
+                                  (string-prefix-p \"<remap>\" key))
+                        (puthash key t seen)
+                        (puthash binding t seen-commands)
+                        (push (cons key (symbol-name binding)) actions)))))
+                (cdr entry)))))
+         (dolist (key '(\"C-x b\" \"C-x C-b\" \"C-x C-f\" \"C-x k\" \"C-x o\"
+                        \"C-x 0\" \"C-x 1\" \"C-x 2\" \"C-x 3\"
+                        \"M-x\" \"C-h m\" \"C-h f\" \"C-h k\" \"C-h b\" \"C-g\" \"C-x u\" \"C-/\"
+                        \"RET\" \"TAB\" \"DEL\" \"C-a\" \"C-e\"
+                        \"C-n\" \"C-p\" \"C-f\" \"C-b\"
+                        \"C-s\" \"C-r\" \"C-k\" \"C-w\" \"C-y\"
+                        \"M-<\" \"M->\"))
+           (let ((command (key-binding (kbd key))))
+             (when (and (symbolp command) (commandp command)
+                        (not (gethash key seen))
+                        (not (gethash command seen-commands)))
+               (puthash command t seen-commands)
+               (push (cons key (symbol-name command)) actions))))
+         (nreverse actions)))")))
 
-(defun llm-test--decision-literals (instructions)
-  "Return distinct quoted literal strings from INSTRUCTIONS."
-  (let ((start 0) (values nil))
-    (while (string-match "\"\\([^\"\n]+\\)\"" instructions start)
-      (let ((value (match-string 1 instructions)))
-        (when (and (< (length value) 200)
-                   (not (member value values)))
-          (push value values)))
+(defun llm-test--candidate-mode-names (text)
+  "Return distinct `*-mode' identifier strings mentioned in TEXT."
+  (let ((start 0) (names nil))
+    (while (string-match "\\b[[:word:]-]+-mode\\b" text start)
+      (let ((name (match-string 0 text)))
+        (unless (member name names)
+          (push name names)))
       (setq start (match-end 0)))
-    (nreverse values)))
-
-(defun llm-test--decision-named-commands (instructions)
-  "Find interactive mode commands explicitly named in INSTRUCTIONS."
-  (let ((start 0) (commands nil))
-    (while (string-match "\\b[[:word:]-]+-mode\\b" instructions start)
-      (let* ((name (match-string 0 instructions))
-             (symbol (intern name)))
-        (when (and (commandp symbol) (not (memq symbol commands)))
-          (push symbol commands)))
-      (setq start (match-end 0)))
-    (nreverse commands)))
-
-(defun llm-test--decision-pending-setup (commands _history state)
-  "Return setup COMMANDS still pending in observed frame STATE."
-  (let* ((frame (json-parse-string state :object-type 'alist
-                                   :array-type 'list))
-         (selected (alist-get "selected-window" frame nil nil #'string=))
-         (number (alist-get "number" selected nil nil #'string=))
-         (window (seq-find
-                  (lambda (item)
-                    (equal (alist-get "number" item nil nil #'string=)
-                           number))
-                  (alist-get "windows" frame nil nil #'string=)))
-         (mode (alist-get "mode" window nil nil #'string=))
-         (minor-modes (alist-get "minor-modes" window nil nil #'string=)))
-    (seq-remove
-     (lambda (command)
-       (cond
-        ((string-prefix-p "Major mode" (or (documentation command t) ""))
-         (equal mode (symbol-name command)))
-        (t (member (if (eq command 'auto-fill-mode)
-                       "auto-fill-function"
-                     (symbol-name command))
-                   minor-modes))))
-     commands)))
-
-(defun llm-test--decision-actions (emacs-info instructions &optional plan)
-  "Build decision actions for EMACS-INFO and INSTRUCTIONS.
-When PLAN is non-nil, use its proposed input instead of sample input."
-  (let ((actions nil))
-    (dolist (binding (llm-test--decision-key-actions emacs-info))
-      (push (list 'key (car binding)
-                  (format "Press %s (%s)" (car binding) (cdr binding)))
-            actions))
-    (dolist (literal (unless plan (llm-test--decision-literals instructions)))
-      (push (list 'text literal (format "Type literal text %S" literal))
-            actions))
-    (when (and (not plan) (string-match-p "\\bsome text\\b" instructions))
-      (push (list 'text "sample text" "Type sample text") actions))
-    (when (and (not plan)
-               (string-match "longer than \\([0-9]+\\) characters"
-                             instructions))
-      (let ((minimum (string-to-number (match-string 1 instructions))))
-        (when (< minimum 2000)
-          (let ((sample ""))
-            (while (<= (length sample) (+ minimum 20))
-              (setq sample
-                    (concat sample
-                            "This sentence demonstrates how Emacs displays a long line. ")))
-            (setq sample (string-trim-right sample))
-            (push (list 'text sample
-                        (format
-                         "Type a sample sentence longer than %d characters"
-                         minimum))
-                  actions)))))
-    (dolist (command (llm-test--decision-named-commands instructions))
-      (push (list 'command command (format "Run %s" command)) actions))
-    (dolist (action plan)
-      (unless (seq-some (lambda (existing)
-                          (equal (seq-take existing 2) (seq-take action 2)))
-                        actions)
-        (push action actions)))
-    (nreverse actions)))
+    (nreverse names)))
 
 (defun llm-test--canonical-key (value)
   "Return canonical Emacs key notation for VALUE, including common key names."
@@ -1434,156 +1382,53 @@ When PLAN is non-nil, use its proposed input instead of sample input."
           ("escape" "ESC") ("backspace" "DEL")
           (_ value)))))
 
-(defun llm-test--parse-action-plan
-    (response &optional _setup preserve-actions operations-only)
-  "Validate RESPONSE as instructions and a bounded user action catalog.
-SETUP is reserved for compatibility.
-PRESERVE-ACTIONS keeps repeated operations.
-OPERATIONS-ONLY allows an internal stage catalog without assertions."
-  (setq response (string-trim response))
-  (when (string-match "\\`\x60\x60\x60\\(?:json\\)?[[:space:]]*\\(\\(?:.\\|\n\\)*?\\)[[:space:]]*\x60\x60\x60\\'"
-                      response)
-    (setq response (match-string 1 response)))
-  (let* ((object (json-parse-string response :object-type 'alist
-                                    :array-type 'list :false-object nil))
-         (instructions (alist-get "instructions" object nil nil #'string=))
-         (items (alist-get "actions" object nil nil #'string=))
-         actions)
-    (if (alist-get "stages" object nil nil #'string=)
-        (llm-test--parse-stage-plan object)
-      (progn
-	(unless (and (stringp instructions) (< 0 (length instructions) 8001)
-                     (listp items) (< (if operations-only -1 0) (length items) 25))
-	  (error "Plan requires instructions and 1 to 24 actions"))
-	(dolist (item items)
-	  (let ((kind (alist-get "kind" item nil nil #'string=))
-		(value (alist-get "value" item nil nil #'string=))
-		(description (alist-get "description" item nil nil #'string=)))
-            (when (member kind '("input" "buffer-input" "minibuffer-input"))
-              (let ((context (alist-get "context" item nil nil #'string=)))
-                (pcase context
-                  ("buffer" (setq kind "buffer-input"))
-                  ("minibuffer" (setq kind "minibuffer-input"))
-                  (_ (when (equal kind "input")
-                       (error "Input requires a buffer or minibuffer channel"))))))
-            (when (and (equal kind "minibuffer-input") (stringp value))
-              ;; Minibuffer replies are single-line data confirmed separately
-              ;; with RET; trailing newlines pasted into a minibuffer corrupt
-              ;; completion and value parsing.
-              (setq value (replace-regexp-in-string "[\r\n]+\\'" "" value))
-              (when (string-empty-p value)
-                (error "Minibuffer input must contain non-newline text; use key RET to confirm")))
-            ;; A key such as M-< is occasionally mislabeled as a command.
-            ;; Only convert a real safe native binding, never arbitrary text.
-            (when (and (equal kind "command") (stringp value)
-                       (not (commandp (intern-soft value))))
-              (let ((binding (condition-case nil
-                                 (key-binding (kbd (llm-test--canonical-key value)))
-                               (error nil))))
-                (when (and (symbolp binding) (commandp binding)
-                           (llm-test--user-command-p (symbol-name binding)))
-                  (setq kind "key"))))
-            ;; Some planners express a command and its minibuffer argument
-            ;; using the command name as the kind.  Expand it into user actions.
-            (when (and (stringp kind) (commandp (intern-soft kind))
-                       (llm-test--user-command-p kind)
-                       (stringp value) (< 0 (length value) 4001))
-              (push (list 'command (intern kind) (format "Execute %s" kind)) actions)
-              (push (list 'minibuffer-input value (format "Enter %s" value)) actions)
-              (setq kind "key" value "RET" description "Confirm minibuffer input"))
-            (unless (and (member kind
-                                 (append '("key" "buffer-input" "minibuffer-input"
-                                           "command" "verify" "fail" "judge")
-                                         (when llm-test-free-decision-actions
-                                           '("request-input" "wait" "progress"))))
-			 (stringp value) (< 0 (length value) 4001)
-			 (stringp description) (< 0 (length description) 501)
-			 (or (not (equal kind "command"))
-                             (llm-test--user-command-p value))
-			 (or (not (equal kind "key"))
-                             (condition-case nil (kbd value) (error nil))))
-              (error "Invalid planned action: %S" item))
-            (when (equal kind "key")
-              (setq value (llm-test--canonical-key value)))
-            (when (equal kind "wait")
-              (unless (equal value "3")
-                (error "Observation waits must have value 3"))
-              (setq value 3))
-            (push (list (intern kind)
-			(if (equal kind "command") (intern value) value)
-			description) actions)))
-	(unless (or operations-only
-                    (seq-some (lambda (a) (eq (car a) 'verify)) actions))
-	  (error "Plan must contain at least one Verify assertion"))
-	(list :instructions instructions :actions
-              (if preserve-actions (nreverse actions)
-		(delete-dups (nreverse actions))))))))
-
-(defconst llm-test--action-plan-response-schema
-  '(:type "object"
-    :properties
-    (:instructions (:type "string")
-     :stages
-     (:type "array"
-      :items
-      (:type "object"
-       :properties
-       (:goal (:type "string")
-        :actions
-        (:type "array"
-         :items
-         (:type "object"
-          :properties
-          (:kind (:type "string"
-                  :enum ["command" "key" "buffer-input" "minibuffer-input"])
-           :value (:type "string")
-           :description (:type "string")
-           :optional (:type "boolean")
-           :context (:type "string"
-                     :enum ["buffer" "minibuffer" "key-prompt"]))
-          :required ["kind" "value" "description" "optional" "context"]
-          :additionalProperties :false))
-        :checks (:type "array" :minItems 1 :items (:type "string")))
-       :required ["goal" "actions" "checks"]
-       :additionalProperties :false)))
-    :required ["instructions" "stages"]
-    :additionalProperties :false)
-  "Schema with operation kind enums and separate milestone assertions.")
+(defun llm-test--help-words (text)
+  "Return distinct informative words from TEXT for native help retrieval."
+  (delete-dups
+   (seq-filter (lambda (word) (> (length word) 2))
+               (split-string (downcase text) "[^[:alnum:]]+" t))))
 
 (defun llm-test--planning-reference (emacs-info setup test)
   "Read native command help for SETUP and TEST from EMACS-INFO.
-Load mode definitions without enabling modes or changing test buffers."
+Resolves mode symbols and command definitions inside the test subprocess
+without enabling modes or changing test buffers."
   (when emacs-info
-    (let* ((modes (llm-test--decision-named-commands (concat setup "\n" test)))
+    (let* ((candidates (llm-test--candidate-mode-names (concat setup "\n" test)))
+           (disallowed llm-test--disallowed-command-regexp)
            (code
-            `(let ((modes ',modes) commands keys docs details)
-               (dolist (mode modes)
-                 (when (autoloadp (symbol-function mode))
-                   (autoload-do-load (symbol-function mode) mode))
-                 (when (commandp mode)
-                   (push (symbol-name mode) commands)
-                   (push (format "%s: %s" mode
-                                 (truncate-string-to-width
-                                  (or (documentation mode) "") 1200)) docs)))
+            `(let ((candidates ',candidates)
+                   (disallowed ,disallowed)
+                   modes commands keys docs details)
+               (dolist (name candidates)
+                 (let ((sym (intern name)))
+                   (when (and (fboundp sym) (autoloadp (symbol-function sym)))
+                     (ignore-errors (autoload-do-load (symbol-function sym) sym)))
+                   (when (and (commandp sym)
+                              (not (string-match-p disallowed name)))
+                     (push sym modes)
+                     (push name commands)
+                     (push (format "%s: %s" sym
+                                   (truncate-string-to-width
+                                    (or (documentation sym) "") 1200))
+                           docs))))
+               (setq modes (nreverse modes))
                (dolist (map (cons
-                            (current-global-map)
-                            (delq nil
-                                  (mapcar
-                                   (lambda (mode)
-                                     (let ((symbol (intern
-                                                    (concat (symbol-name mode)
-                                                            "-map"))))
-                                       (when (boundp symbol)
-                                         (symbol-value symbol)))) modes))))
+                             (current-global-map)
+                             (delq nil
+                                   (mapcar
+                                    (lambda (mode)
+                                      (let ((sym (intern (concat (symbol-name mode)
+                                                                 "-map"))))
+                                        (when (boundp sym) (symbol-value sym))))
+                                    modes))))
                  (when (keymapp map)
                    (dolist (entry (accessible-keymaps map))
                      (map-keymap
                       (lambda (event binding)
                         (when (and (or (integerp event) (symbolp event))
                                    (symbolp binding) (commandp binding)
-                                   (not (string-match-p
-                                         "\\`\\(?:\\(?:pp-\\)?eval-\\|ielm\\'\\|load-file\\'\\)"
-                                         (symbol-name binding))))
+                                   (not (string-match-p disallowed
+                                                        (symbol-name binding))))
                           (let ((key (key-description
                                       (vconcat (car entry) (vector event)))))
                             (unless (string-match-p
@@ -1603,8 +1448,8 @@ Load mode definitions without enabling modes or changing test buffers."
                                         (push
                                          (format "%s: %s" name
                                                  (truncate-string-to-width
-                                                  (or (documentation
-                                                       (intern name)) "") 600))
+                                                  (or (documentation (intern name)) "")
+                                                  600))
                                          related))))
                                   (push (cons binding
                                               (concat doc "\nReferenced help:\n"
@@ -1614,14 +1459,15 @@ Load mode definitions without enabling modes or changing test buffers."
                               (unless (eq map (current-global-map))
                                 (push (format "%s -> %s: %s" key binding
                                               (car (split-string
-                                                    (or (documentation binding)
-                                                        "") "\n"))) docs))))))
+                                                    (or (documentation binding) "")
+                                                    "\n")))
+                                      docs))))))
                       (cdr entry)))))
-               ;; M-x also accepts interactive commands without key bindings.
                (mapatoms (lambda (symbol)
                            (when (commandp symbol)
                              (push (symbol-name symbol) commands))))
-               (list :commands (delete-dups commands)
+               (list :modes modes
+                     :commands (delete-dups commands)
                      :keys (delete-dups
                             (append keys
                                     (cl-loop for code from 32 to 126
@@ -1630,212 +1476,44 @@ Load mode definitions without enabling modes or changing test buffers."
                      :details details
                      :docs (mapconcat #'identity (delete-dups docs) "\n")))))
       (let* ((reference (read (llm-test--eval-in-emacs
-                              emacs-info (prin1-to-string code))))
-             (_filter-commands
-              (progn
-                (setf (plist-get reference :commands)
-                      (seq-filter #'llm-test--user-command-p
-                                  (plist-get reference :commands)))
-                (setf (plist-get reference :details)
-                      (seq-filter (lambda (entry)
-                                    (llm-test--user-command-p
-                                     (symbol-name (car entry))))
-                                  (plist-get reference :details)))))
-             (query (llm-test--help-words (concat setup " " test)))
-             (ignored (append '("mode")
-                              (mapcar (lambda (m)
-                                        (car (split-string (symbol-name m) "-")))
-                                      modes)))
-             (query (seq-difference query ignored))
-             (ranked
-              (sort (mapcar
-                     (lambda (entry)
-                       (let* ((name (symbol-name (car entry)))
-                              (first (car (split-string (cdr entry) "\n")))
-                              (score (+ (* 4 (length
-                                              (seq-intersection
-                                               query (llm-test--help-words name))))
-                                        (length (seq-intersection
-                                                 query (llm-test--help-words
-                                                        first))))))
-                         (list score name (cdr entry))))
-                     (plist-get reference :details))
-                    (lambda (a b) (> (car a) (car b)))))
-             (help (mapconcat
-                    (lambda (entry)
-                      (format "%s:\n%s" (nth 1 entry)
-                              (truncate-string-to-width (nth 2 entry) 1200)))
-                    (seq-take (seq-filter (lambda (e) (> (car e) 0)) ranked) 12)
-                    "\n\n")))
-        (setf (plist-get reference :docs)
-              (concat (plist-get reference :docs)
-                      "\n\nRelevant native help:\n" help))
-        reference))))
-
-(defun llm-test--help-words (text)
-  "Return distinct informative words from TEXT for native help retrieval."
-  (delete-dups
-   (seq-filter (lambda (word) (> (length word) 2))
-               (split-string (downcase text) "[^[:alnum:]]+" t))))
-
-(defun llm-test--audit-action-plan (provider setup test plan)
-  "Use PROVIDER to find defects in PLAN against SETUP and TEST.
-An ambiguous audit still requires checks during execution."
-  (let* ((print-escape-newlines t)
-         (procedure (list :instructions (plist-get plan :instructions)
-                          :stages (plist-get plan :stages)
-                          :actions (plist-get plan :actions)))
-         (context (format "Original setup:\n%s\nOriginal test:\n%s\nProposed procedure (input newlines are escaped):\n%S\nNative command help:\n%s\nA requested false assertion must remain false: preserve the original assertion, execute the actions, and let the check fail."
-                          setup test procedure (plist-get plan :native-help)))
-         (answers
-          (llm-decide
-           provider
-           (list
-            (make-llm-question-bool
-             :name 'constraints
-             :instructions "Does the plan preserve the original assertions and literal input constraints?"
-             :true-description "No original assertion is weakened or replaced, and planned input obeys explicit constraints."
-             :false-description "A concrete original assertion or input constraint is changed or violated.")
-            (make-llm-question-bool
-             :name 'coverage
-             :instructions
-             (if llm-test-free-decision-actions
-                 "Do the ordered goals and assertions cover all requested setup, actions and expected results? Suggested operations can omit inputs only known after the UI opens: the agent can request them at runtime. Do not reject a faithful goal because its uncertain route is not fully scripted."
-               "Does the plan include all explicitly requested setup, actions, prompt confirmations, and expected results?")
-             :true-description "Every required part is included; equivalent user actions are allowed."
-             :false-description "A specific required part is missing.")
-            (make-llm-question-bool
-             :name 'ordering
-             :instructions "Does the chronological procedure preserve every explicit then, before, and after dependency in the original setup and test? Mode activation can change earlier command behavior, so do not reorder it past an explicit dependency."
-             :true-description "Every specified prerequisite occurs before its dependent operation"
-             :false-description "A concrete explicit ordering dependency is reversed")
-            (make-llm-question-bool
-             :name 'behavior
-             :instructions
-             (if llm-test-free-decision-actions
-                 "Are the original requested operations compatible with native behavior? Requirements and routes are replaceable suggestions except explicitly source-named command/key invocations. Do not reject recoverable guidance because a guessed prompt, input channel or intermediate state may differ; reject a contradiction of the original specification or an unsafe operation."
-               "Do the planned commands, prompt replies, and input formats agree with the native command help? Inspect delimiters, ordinary versus prefix-argument behavior, and conditional prompts.")
-             :true-description "The procedure uses documented command effects and valid input formats"
-             :false-description "A concrete operation or input format contradicts native help"))
-           context))
-         problems)
-    (llm-test--log "[Plan audit context]\n%s" context)
-    (dolist (answer answers)
-      (let ((probability (and (llm-decision-bool-p (cdr answer))
-                              (llm-decision-bool-confidence (cdr answer)))))
-        (llm-test--log "[Plan audit] %s: %s" (car answer) probability)
-        (when (and probability (<= probability 0.2))
-          (push (pcase (car answer)
-                  ('constraints
-                   "Preserve every original assertion and input constraint exactly; remove contradictory input or checks")
-                  ('coverage
-                   "Include every required setup, operation, prompt confirmation and expected result")
-                  ('ordering
-                   "Preserve every explicit then/before/after dependency in the original setup and test; do not enable a mode before setup operations that the original requires first")
-                  (_ "Correct the command behavior and input format using native help. Check delimiter syntax and whether a command really prompts; do not assume space-separated replies are valid"))
-                problems))))
-    (when problems (mapconcat #'identity problems "; "))))
-
-(defconst llm-test--free-planning-instructions
-  "Plan ordered outcome goals with replaceable user-action suggestions.
-Return instructions and stages with goal, actions, checks and requirements.
-Every check has text, source (original source-line IDs) and role. Role assertion
-means a fact actually requested for verification in the original specification;
-role progress means an inferred preparation checkpoint. Progress is advisory,
-never a test verdict. Literal input instructions are not verification requests.
-Cite the actual original assertion lines, including temporal clauses;
-never cite a later operation to justify an earlier check. Preserve their order.
-The controller shows those original words and does not defer an earlier
-assertion until later named operations have happened.
-The original setup and test are authoritative. Preserve every explicit action,
-ordering dependency, literal constraint and assertion, including false assertions.
-Assertion checks contain only originally requested assertions. Anticipated
-prompts, navigation and other inferred intermediate states belong to progress
-advice or an empty checks list, never original assertions.
-Keep explicitly checked intermediate outcomes before subsequent mutations.
-Each check preserves its ORIGINAL temporal meaning: whether something became
-true earlier versus whether it is true at the final outcome. Prefer a separate
-goal when the original explicitly checks a transient state before later input.
-Never paraphrase an earlier event as an unconditional current-state assertion.
-A setup or work-only goal has checks=[]; its original requested work still
-needs actual completion evidence before proceeding.
-
-Requirements are planner advice, not additional assertions or a fixed route.
-Each has kind, value and source, citing the supplied original line IDs.
-Only command/key identities explicitly named in the cited original source can
-become hard invocation contracts. Do not invent mandatory keys to implement
-ordinary-language operations. All other requirements describe provisional
-navigation, input or UI expectations; they may be discarded or revised when
-actual behavior differs. A wrong predicted prompt, channel or buffer identity
-must not block a correct interaction. Original operations and checks cannot be
-relaxed by changing this guidance. Supplied startup facts need no repeated work.
-Kinds are selected-buffer, selected-buffer-prefix, selected-buffer-suffix,
-mode-enabled, command, key, buffer-input, minibuffer-input and observed.
-Use native symbols for modes and commands, exact literal values for input, and
-observed for runtime values not yet known. Never invent a placeholder literal.
-Source attribution documents your interpretation; it does not make guesses true.
-
-Each suggested action has kind, value, description, optional and context.
-Kinds: command (interactive name, no arguments), key (one native kbd binding),
-input (exact literal; context buffer or minibuffer), request-input (declare a
-value discoverable only at runtime; never types text). Context is buffer,
-minibuffer or key-prompt. Wait (value=\"3\", context=buffer) is ONLY for real
-asynchronous operations (such as subprocesses or network calls); never emit wait
-for synchronous editing or verification.
-Commands use context=buffer; minibuffer replies and RET confirmations use
-context=minibuffer. Prompt replies and confirmations are conditional.
-Supply separate input and confirmation choices for commands that prompt.
-Input is data, not a keyboard event: minibuffer confirmation uses kind=key,
-value=RET, never a newline input string. Do not append implicit RET to data.
-For multi-line literal buffer text (outside lisp-interaction-mode), prefer one
-kind=input, context=buffer action with literal \\n between lines rather than
-splitting lines with kind=key, value=RET (which can trigger mode auto-indentation).
-Every required setup mode (such as text-mode or org-mode) and interactive
-command (such as switch-to-buffer, set-fill-column, or set-variable) must appear
-in stage actions, not only in requirements.
-When using switch-to-buffer to open a new test buffer, supply a buffer name
-input before RET (empty RET selects read-only *Messages*); if the current
-buffer is already writable and no separate buffer is required, configure it
-directly.
-Use native help for actual effects and input formats; spaces in completion
-minibuffers can trigger completion rather than separate multiple values, so do
-not assume multiple values are space-separated. Describe each action's concrete
-purpose concisely without hedging (avoid caveats like \"adjust format if...\") so
-the decision model can confirm valid replies or substitute equivalent actions.
-Keep explicit requested bindings exact. Never generate evaluation or file-loading
-commands, Elisp or numeric prefixes invented for navigation.
-To set an Emacs variable or option interactively (even if the specification
-shows setq or setq-local), use command set-variable directly in stage actions
-(each test runs in an isolated Emacs session, so do not use
-make-local-variable unless testing buffer-local isolation across two buffers):
-reply to its first minibuffer prompt with the variable name and RET, then its
-second prompt with the value in Lisp syntax (quoting strings in double quotes)
-and RET. Keep variable changes in the same goal as the edit that makes their
-effect visible rather than in a separate work-only goal. Interactive commands like set-fill-column prompt for their
-value in the minibuffer when called without a prefix argument. Note that Emacs
-auto-fill-mode breaks a line only when a space or newline is typed past
-fill-column, so end sample paragraphs with a trailing space when testing line
-wrapping.
-
-Use one work goal for each original assertion phase, plus necessary setup.
-When the original checks only final results, keep its work in one goal and put
-those assertions after all its requested edits. Do not attach a final assertion
-to an earlier partial goal. All planned actions remain available as alternatives
-throughout the interaction, and completion history can establish earlier work.
-Navigation and prompt replies belong to their outcome goal, not separate guessed
-milestones. Changing editing targets does not itself need a new goal.
-Type only requested
-hard newlines and indentation. M-< moves to beginning-of-buffer, M-> to the end;
-C-n/C-p move one line. RET confirms, TAB completes, C-g cancels. Keys may be
-remapped by the active UI. Check selected-window focus and actual cursor target
-before editing. A visible interface in another window is not selected.
-
-The decision model receives original instructions, actual action events, current
-frames and recorded observations. It can request new literal input or action
-choices from tool-free chat. It must judge only original assertions after their
-requested operations happened. A deliberately false assertion stays false;
-never modify the task to make it pass. Limit the plan to 12 goals and 60 actions."
-  "Planning guidance for adaptive routes with immutable original assertions.")
+                               emacs-info (prin1-to-string code))))
+             (modes (plist-get reference :modes)))
+        (setf (plist-get reference :commands)
+              (seq-filter #'llm-test--user-command-p
+                          (plist-get reference :commands)))
+        (setf (plist-get reference :details)
+              (seq-filter (lambda (entry)
+                            (llm-test--user-command-p (symbol-name (car entry))))
+                          (plist-get reference :details)))
+        (let* ((query (llm-test--help-words (concat setup " " test)))
+               (ignored (append '("mode")
+                                (mapcar (lambda (m)
+                                          (car (split-string (symbol-name m) "-")))
+                                        modes)))
+               (query (seq-difference query ignored))
+               (ranked
+                (sort (mapcar
+                       (lambda (entry)
+                         (let* ((name (symbol-name (car entry)))
+                                (first (car (split-string (cdr entry) "\n")))
+                                (score (+ (* 4 (length
+                                                (seq-intersection
+                                                 query (llm-test--help-words name))))
+                                          (length (seq-intersection
+                                                   query (llm-test--help-words first))))))
+                           (list score name (cdr entry))))
+                       (plist-get reference :details))
+                      (lambda (a b) (> (car a) (car b)))))
+               (help (mapconcat
+                      (lambda (entry)
+                        (format "%s:\n%s" (nth 1 entry)
+                                (truncate-string-to-width (nth 2 entry) 1200)))
+                      (seq-take (seq-filter (lambda (e) (> (car e) 0)) ranked) 12)
+                      "\n\n")))
+          (setf (plist-get reference :docs)
+                (concat (plist-get reference :docs)
+                        "\n\nRelevant native help:\n" help))
+          reference)))))
 
 (defun llm-test--spec-source-lines (setup test)
   "Return stable source IDs paired with nonempty lines of SETUP and TEST."
@@ -1845,721 +1523,65 @@ never modify the task to make it pass. Limit the plan to 12 goals and 60 actions
                            collect (cons (format "%s-%d" prefix i)
                                          (string-trim line)))))
 
-(defun llm-test--prerequisite-source-error (requirement setup test &optional native-help)
-  "Return a source-attribution defect for REQUIREMENT in SETUP and TEST.
-NATIVE-HELP can establish exact names of native UI buffers."
-  (let* ((kind (car requirement)) (value (cadr requirement))
-         (ids (nth 2 requirement))
-         (lines (llm-test--spec-source-lines setup test))
-         (source (and (listp ids)
-                      (mapconcat (lambda (id) (or (cdr (assoc id lines)) ""))
-                                 ids " ")))
-         (names (pcase value
-                  ("RET" '("RET" "Return" "Enter" "C-m"))
-                  ("TAB" '("TAB" "Tab" "C-i"))
-                  ("SPC" '("SPC" "Space"))
-                  ("ESC" '("ESC" "Escape"))
-                  ("DEL" '("DEL" "Backspace"))
-                  (_ (list value))))
-         (case-fold-search nil))
-    (cond
-     ((or (not ids) (not (listp ids)) (> (length ids) 12)
-          (seq-some (lambda (id) (not (assoc id lines))) ids))
-      (format "Prerequisite %S needs valid source line IDs from the original specification"
-              requirement))
-     ((and (eq kind 'selected-buffer)
-           (not (string-match-p (regexp-quote value) (concat setup "\n" test)))
-           (not (and native-help
-                     (string-match-p (regexp-quote value) native-help))))
-      (format "Exact buffer prerequisite %S has no known identity in the original specification or native help. Use selected-buffer-prefix/suffix for a named pattern or observed evidence; never a runtime placeholder."
-              requirement))
-     ((and (memq kind '(selected-buffer-prefix selected-buffer-suffix))
-           (not (string-match-p (regexp-quote value) source)))
-      (format "Buffer pattern prerequisite %S must cite its literal prefix/suffix" requirement))
-     ((and (eq kind 'key)
-           (not (seq-some
-                 (lambda (name)
-                   (string-match-p
-                    (concat "\\(?:\\`\\|[^[:alnum:]-]\\)"
-                            (regexp-quote name)
-                            "\\(?:\\'\\|[^[:alnum:]-]\\)") source)) names)))
-      (format "Prerequisite %S is a chosen route, not an identifier named in its source. Use observed evidence of the requested work and keep routes optional."
-              requirement)))))
-
-(defun llm-test--mandatory-operation-p (requirement setup test)
-  "Whether REQUIREMENT names a command/key explicitly in its original source.
-Generated input channels and intermediate states are always advisory."
-  (and (memq (car requirement) '(command key))
-       (not (llm-test--prerequisite-source-error requirement setup test))
-       (let* ((lines (llm-test--spec-source-lines setup test))
-              (source (mapconcat
-                       (lambda (id) (or (cdr (assoc id lines)) ""))
-                       (nth 2 requirement) " "))
-              (case-fold-search nil))
-         (string-match-p
-          (concat "\\(?:\\`\\|[^[:alnum:]-]\\)"
-                  (regexp-quote (cadr requirement))
-                  "\\(?:\\'\\|[^[:alnum:]-]\\)") source))))
-
-(defun llm-test--operation-before-check-p (requirement check)
-  "Whether REQUIREMENT precedes CHECK in the original specification.
-Source-associated transient assertions do not wait for later named operations."
-  (let* ((test-lines (seq-filter (lambda (id) (string-prefix-p "test-" id))
-                                 (nth 5 check)))
-         (limit (and test-lines
-                     (apply #'max (mapcar
-                                   (lambda (id) (string-to-number (substring id 5)))
-                                   test-lines)))))
-    (or (not limit)
-        (seq-every-p
-         (lambda (id) (or (string-prefix-p "setup-" id)
-                         (<= (string-to-number (substring id 5)) limit)))
-         (nth 2 requirement)))))
-
-(defun llm-test--original-work-scope (setup test check)
-  "Return original work text through the source-associated CHECK.
-Later operations cannot prevent judging an earlier requested observation."
-  (let* ((ids (seq-filter (lambda (id) (string-prefix-p "test-" id))
-                          (nth 5 check)))
-         (limit (and ids (apply #'max
-                                (mapcar (lambda (id)
-                                          (string-to-number (substring id 5))) ids)))))
-    (concat "Original setup:\n" setup "\nOriginal test through this assertion:\n"
-            (if limit
-                (mapconcat #'identity (seq-take (split-string test "\n") limit) "\n")
-              test))))
-
-(defun llm-test--plan-decision-actions
-    (provider setup test &optional emacs-info original-test)
-  "Ask PROVIDER once for actions covering SETUP and TEST.
-EMACS-INFO supplies native command help and validation inventories.
-ORIGINAL-TEST excludes repair feedback when validating source quotations."
-  (unless (memq 'json-response (llm-capabilities provider))
-    (error "Planner provider does not advertise JSON schema support"))
-  (let* ((llm-warn-on-nonfree nil)
-         (reference (llm-test--planning-reference emacs-info setup test))
-         (sources (llm-test--spec-source-lines setup (or original-test test)))
-         (schema (copy-tree llm-test--action-plan-response-schema t))
-         (_free-schema
-          (when llm-test-free-decision-actions
-            (let* ((stage (plist-get (plist-get
-                                      (plist-get schema :properties) :stages)
-                                     :items))
-                   (action (plist-get (plist-get
-                                       (plist-get stage :properties) :actions)
-                                      :items))
-                   (kind (plist-get (plist-get action :properties) :kind)))
-              (setf (plist-get kind :enum)
-                    ["command" "key" "input" "request-input" "wait"])
-              (setf (plist-get (plist-get stage :properties) :requirements)
-                    '(:type "array" :maxItems 12
-                            :items
-                            (:type "object"
-                                   :properties
-                                   (:kind (:type "string"
-                                                 :enum ["selected-buffer" "selected-buffer-prefix"
-                                                        "selected-buffer-suffix" "mode-enabled" "command"
-                                                        "key" "buffer-input" "minibuffer-input"
-                                                        "observed"])
-                                          :value (:type "string")
-                                          :source
-                                          (:type "array" :minItems 1 :maxItems 12
-                                                 :items (:type "string" :enum nil)))
-                                   :required ["kind" "value" "source"]
-                                   :additionalProperties :false)))
-              (setf (plist-get
-                     (plist-get
-                      (plist-get
-                       (plist-get
-                        (plist-get (plist-get stage :properties) :requirements)
-                        :items) :properties) :source) :items)
-                    (list :type "string" :enum (vconcat (mapcar #'car sources))))
-              (setf (plist-get (plist-get stage :properties) :checks)
-                    (list :type "array" :minItems 0 :maxItems 12
-                          :items
-                          (list :type "object" :properties
-                                (list :text '(:type "string")
-                                      :role '(:type "string" :enum ["assertion" "progress"])
-                                      :source
-                                      (list :type "array" :minItems 1 :maxItems 12
-                                            :items
-                                            (list :type "string" :enum
-                                                  (vconcat (mapcar #'car sources)))))
-                                :required ["text" "source" "role"]
-                                :additionalProperties :false)))
-              (setf (plist-get stage :required)
-                    ["goal" "actions" "checks" "requirements"]))))
-         (prompt
-          (llm-make-chat-prompt
-           (format "Setup:\n%s\n\nTest:\n%s%s\n\nNative mode commands and documentation:\n%s"
-                   setup test
-                   (if llm-test-free-decision-actions
-                       (concat
-                        "\n\nOriginal source line IDs (use these for prerequisites):\n"
-                        (mapconcat
-                         (lambda (entry)
-                           (format "%s: %s" (car entry) (cdr entry)))
-                         sources "\n"))
-                     "")
-                   (plist-get reference :docs))
-           :context
-           (concat
-            "Plan this Emacs test as ordered milestones. Return JSON with "
-            "instructions and stages. Each stage has goal, actions, and checks. "
-            "The actions are an ORDERED sequence of user operations to execute "
-            "ONCE. The checks are assertions about the observed state AFTER "
-            "that sequence completes. Checks never execute commands or confirm "
-            "prompts. Include every setup action and every expected result. "
-            "Preserve explicit then/before/after order in setup and test. "
-            "Enabling a feature earlier can remap commands that must run first. "
-            "Check intermediate results before dismissing their UI, in the "
-            "stage where they are visible. "
-            "Copy the original expected assertions verbatim where possible. "
-            "Keep each check to one observable fact. Do not invent computed "
-            "length, column, or arithmetic assertions absent from the test. "
-            "Checks must express the original assertions or the observable state "
-            "needed for the next operation. Add no highlight, decoration, or "
-            "exact prompt-wording assertions unless the test requires them. "
-            "Check a prompt's purpose and input context, not invented wording. "
-            "Each action has kind, value, description, optional (boolean), and "
-            "context (buffer, minibuffer, or key-prompt). Context identifies "
-            "where that action is meaningful. Every prompt reply and its "
-            "confirmation are optional=true, even when you expect a prompt: "
-            "they execute only if that prompt actually appears. Use the input "
-            "format and delimiters from native help; spaces in completion "
-            "minibuffers can trigger completion rather than insert a separator. "
-            "Do not assume multiple values can be separated by spaces. Minibuffer "
-            "input and RET confirmations use context=minibuffer. Single-key "
-            "answers use context=key-prompt. Never answer a nonexistent prompt. "
-            "Commands and buffer input use context=buffer. Positioning actions "
-            "are optional=true with context=buffer and descriptions naming "
-            "the exact destination: skip them only when point is already there. "
-            "Required edits and explicitly requested key actions are optional=false. "
-            "Kinds: command (interactive name, no arguments), buffer-input "
-            "(literal text), minibuffer-input (literal input, no RET), key "
-            "(Emacs kbd notation). Only these four kinds execute operations. "
-            "A new buffer requires ALL THREE operations: command switch-to-buffer, "
-            "minibuffer-input with the name, and key RET. A check cannot replace "
-            "RET. Example stage: {\"goal\":\"Select work buffer\","
-            "\"actions\":[{\"kind\":\"command\",\"value\":\"switch-to-buffer\","
-            "\"description\":\"Open buffer prompt\",\"optional\":false,\"context\":\"buffer\"},"
-            "{\"kind\":\"minibuffer-input\",\"value\":\"work\","
-            "\"description\":\"Type buffer name\",\"optional\":true,\"context\":\"minibuffer\"},"
-            "{\"kind\":\"key\",\"value\":\"RET\",\"description\":\"Accept name\","
-            "\"optional\":true,\"context\":\"minibuffer\"}],\"checks\":[\"Selected buffer is work and the minibuffer is closed\"]}. "
-            "Use at most 12 stages and 60 operations. Keep stages small. "
-            "Typing leaves point at the END of input. Navigate from known "
-            "anchors: M-< puts point on line ONE, M-> at the end, C-n one line down, C-p "
-            "one line up. From M-<, line N takes N-1 C-n actions. Prefer goto-line "
-            "with a numeric minibuffer reply for a known logical line number. "
-            "The frame reports point-line, point-column, and visible text at "
-            "point; verify the editing target before a context-sensitive edit. "
-            "Never invent prefix arguments for navigation. Use "
-            "real command names and bound keys. Every key action "
-            "must be ONE native binding. Use several ordered actions for multiple "
-            "navigation keys. Before context-sensitive editing, navigate to a "
-            "known target line using a buffer anchor; do not assume structural "
-            "editing preserves point or creates no ending newline. Split at transitions into/out of "
-            "prompts. Do not invent input for commands that act immediately. "
-            "If a command might prompt, mark conditional responses optional "
-            "and describe the condition. Required edits are optional=false. "
-            "Toggle a mode only once. Literal input must include exactly the "
-            "requested newlines; add no trailing newline unless needed. "
-            "Indentation used to present a text block in the specification is "
-            "not literal input unless explicitly requested; preserve the "
-            "target mode's syntax and explicitly required indentation. Never "
-            "generate Elisp or eval commands. Inspect the frame, not internals. "
-            "Lines ending with newline characters are hard breaks; visual wraps "
-            "have no newline. A requested false assertion must remain false: "
-            "perform the requested operations and then check that assertion. "
-            "Never alter the task or text to make a check pass. Use the native "
-            "command reference to choose real commands and their actual "
-            "effects. M-x is a key sequence, not a command name. Use the exact "
-            "key sequence requested by the test: a rebound key can invoke a "
-            "different command than its usual global binding. Keep assertions "
-            "faithful to the original test even when that makes them fail. "
-            "The frame includes key-bindings for planned keys. Verify mode "
-            "effects through that routing or the resulting UI; do not add "
-            "unobservable variable checks. Do not add exploratory operations "
-            "merely to verify visible text. The frame supplies visible-start/end "
-            "and point-min/max: matching bounds mean the accessible buffer is "
-            "fully visible. Lines include hard newline characters but no "
-            "newline for visual wraps. Use that evidence directly in checks; "
-            "do not navigate to prove facts already visible in the frame. "
-            "Commands may ask for single-key answers in the echo area without "
-            "opening a minibuffer. The frame's input-request describes these "
-            "prompts. Do not require an active minibuffer for a single-key "
-            "confirmation; plan a key response."
-            (when llm-test-free-decision-actions
-              (concat
-               " This run supports free decision exploration and runtime "
-               "observation waits: kind=wait, value=\"3\", context=buffer. "
-               "Offer a wait only in goals that involve a real asynchronous "
-               "operation, never to repair text or as final verification. "
-               "catalog expansion. Stages are ordered goals; their operations "
-               "and progress checkpoints are advisory. Each check has role "
-               "assertion ONLY for an observation or expected result actually "
-               "requested by the original test; role progress for an inferred "
-               "preparation fact (typed input, an intermediate prompt, cursor "
-               "position or mode) that the original never asks to verify. "
-               "Never turn an inferred intermediate state into an original "
-               "assertion. Preserve every original assertion exactly, including "
-               "deliberately false assertions. Progress checkpoints do not "
-               "pass, fail or block original assertions. Operations "
-               "are useful suggestions, not mandatory scripts. For values "
-               "known only after a UI opens, use kind=request-input with "
-               "value describing the needed visible value and its input context. "
-               "This declares a missing runtime input; it does not execute "
-               "typing. Never emit empty or invented placeholder text. "
-               "The decision agent can request "
-               "additional actions and literal text from chat after observing "
-               "the UI. Include the requested observable assertions and "
-               "useful initial operations, even when the route is uncertain.")))
-           :response-format schema
-           :temperature 0))
-         (_free-context
-          (when llm-test-free-decision-actions
-            (setf (llm-chat-prompt-context prompt)
-                  llm-test--free-planning-instructions)))
-         (response nil) (failure nil) (finished nil)
-         (request
-          (llm-chat-async
-           provider prompt
-           (lambda (value) (setq response value finished t))
-           (lambda (type message)
-             (setq failure (format "%s: %s" type message)
-                   finished t)))))
-    (let ((deadline (+ (float-time) 45)))
-      (while (and (not finished) (< (float-time) deadline))
-        (sit-for 0.1)))
-    (unless finished
-      (llm-cancel-request request)
-      (error "Action planning timed out after 45 seconds"))
-    (when failure (error "Action planning failed: %s" failure))
-    (unless (stringp response)
-      (error "Action planning returned no text"))
-    (llm-test--log "[Planner response] %s" response)
-    (let ((plan (llm-test--parse-action-plan response setup)))
-      (when (and llm-test-free-decision-actions
-                 (or (not (plist-get plan :stages))
-                     (seq-some (lambda (stage)
-                                 (not (plist-member stage :requirements)))
-                               (plist-get plan :stages))))
-        (error "Free plan requires explicit prerequisite lists"))
-      ;; Free routes are proposals; reject invalid candidates, not faithful goals.
-      (when reference
-        (let (rejected)
-          (dolist (action
-                   (if (plist-get plan :stages)
-                       (cl-loop for stage in (plist-get plan :stages)
-                                append (plist-get stage :actions))
-                     (plist-get plan :actions)))
-            (let ((invalid
-                   (pcase (car action)
-                     ('key
-                      (not (or (member (cadr action) (plist-get reference :keys))
-                               (and (equal (nth 4 action) "key-prompt")
-                                    (= (length (kbd (cadr action))) 1)))))
-                     ('command
-                      (not (member (symbol-name (cadr action))
-                                   (plist-get reference :commands)))))))
-              (when invalid
-                (if llm-test-free-decision-actions
-                    (progn
-                      (push action rejected)
-                      (llm-test--log "[Rejected initial route] %S" action))
-                  (error "Planned %s is absent from native bindings: %s"
-                         (car action) (cadr action))))))
-          (dolist (stage (plist-get plan :stages))
-            (setf (plist-get stage :actions)
-                  (seq-remove (lambda (action) (memq action rejected))
-                              (plist-get stage :actions))))))
-      (when llm-test-free-decision-actions
-        (dolist (stage (plist-get plan :stages))
-          (dolist (action (plist-get stage :actions))
-            (when (and (memq (car action) '(verify progress)) (nth 5 action)
-                       (seq-some (lambda (id) (not (assoc id sources)))
-                                 (nth 5 action)))
-              (error "Assertion cites an unknown original source line")))
-          (dolist (requirement (plist-get stage :requirements))
-            (when-let* ((problem (llm-test--prerequisite-source-error
-                                 requirement setup (or original-test test)
-                                 (plist-get reference :docs))))
-              (llm-test--log "[Advisory source warning] %s" problem))
-            (pcase (car requirement)
-              ((or 'command 'mode-enabled)
-               (unless (or (not reference)
-                           (member (cadr requirement) (plist-get reference :commands)))
-                 (error "Prerequisite %s is absent from native command names: %s"
-                        (car requirement) (cadr requirement))))
-              ('key
-               (unless (or (not reference)
-                           (member (cadr requirement) (plist-get reference :keys)))
-                 (error "Prerequisite key is absent from native bindings: %s"
-                        (cadr requirement))))))))
-      (let ((actions (if (plist-get plan :stages)
-                         (cl-loop for stage in (plist-get plan :stages)
-                                  append (plist-get stage :actions))
-                       (plist-get plan :actions))))
-        (dolist (mode (llm-test--decision-named-commands setup))
-          (unless (or (and llm-test-free-decision-actions
-                           (seq-some
-                            (lambda (stage)
-                              (seq-some
-                               (lambda (requirement)
-                                 (and (memq (car requirement) '(command mode-enabled))
-                                      (equal (cadr requirement) (symbol-name mode))))
-                               (plist-get stage :requirements)))
-                            (plist-get plan :stages)))
-                      (seq-some
-                   (lambda (action)
-                     (and (memq (car action) '(command minibuffer-input verify))
-                          (string-match-p
-                           (regexp-opt (list (symbol-name mode)) 'symbols)
-                           (format "%s" (cadr action))))) actions))
-            (error (if llm-test-free-decision-actions
-                       "Plan omits setup mode %s; include its command action in setup (keeping checks=[] for setup-only stages)"
-                     "Plan omits setup mode %s; include its requested operation and an observable check")
-                   mode))))
-      (llm-test--log "[Plan instructions] %s" (plist-get plan :instructions))
-      (llm-test--log "[Action plan] %S" plan)
-      (when reference
-        (setf (plist-get plan :native-help) (plist-get reference :docs)))
-      plan)))
-
-(defun llm-test--decision-act (emacs-info action)
-  "Execute ACTION in EMACS-INFO and return its result."
-  (pcase (car action)
-    ('wait
-     ;; Process parent callbacks while the UI subprocess runs independently.
-     (unless (equal (cadr action) 3) (error "Invalid observation wait"))
-     (sit-for 3)
-     "Waited 3 seconds; observe the UI again")
-    ('focus-window
-     (unless (and (integerp (cadr action)) (>= (cadr action) 0)
-                  (stringp (nth 5 action)))
-       (error "Invalid visible window target"))
-     (llm-test--eval-in-emacs
-      emacs-info
-      (format
-       "(let ((window (nth %d (window-list nil 'no-minibuf))))
-          (unless (and (window-live-p window)
-                       (equal (buffer-name (window-buffer window)) %S))
-            (error \"Visible window target changed; observe again\"))
-          (select-window window)
-          (buffer-name (window-buffer window)))"
-       (cadr action) (nth 5 action))))
-    ('key
-     (llm-test--eval-in-emacs
-      emacs-info
-      (format "(progn (setq unread-command-events
-                            (append unread-command-events
-                                    (listify-key-sequence (kbd %S))))
-                      \"Keys queued\")"
-              (cadr action))))
-    ('text
-     (llm-test--eval-in-emacs
-      emacs-info
-      (format "(with-current-buffer (window-buffer (selected-window))
-                 (atomic-change-group (execute-kbd-macro %S))
-                 \"Text typed\")"
-              (cadr action))))
-    ('command
-     (llm-test--eval-in-emacs
-      emacs-info
-      (format "(progn (run-at-time 0 nil (lambda ()
-                        (with-current-buffer (window-buffer (selected-window))
-                          (call-interactively '%s))))
-                      \"Command scheduled\")"
-              (cadr action))))
-    ((or 'buffer-input 'minibuffer-input)
-     (llm-test--eval-in-emacs
-      emacs-info
-      (format "(if (eq (and (active-minibuffer-window) t) %S)
-                   (progn %s \"Text entered\")
-                 (error \"Wrong input context\"))"
-              (eq (car action) 'minibuffer-input)
-              (format (if (eq (car action) 'minibuffer-input)
-                          "(llm-test--paste-minibuffer-text %S)"
-                        "(execute-kbd-macro %S)") (cadr action)))))))
-
-(defun llm-test--decision-complete-mode-setup
-    (emacs-info setup commands)
-  "Apply mode COMMANDS to SETUP's buffer in EMACS-INFO."
-  (let* ((state (read (llm-test--eval-in-emacs
-                       emacs-info llm-test--frame-state-elisp)))
-         (frame (json-parse-string state :object-type 'alist
-                                   :array-type 'list
-                                   :null-object nil :false-object nil))
-         (selected (alist-get "selected-window" frame nil nil #'string=))
-         (buffer (alist-get "buffer" selected nil nil #'string=))
-         (minibuffer (alist-get "minibuffer" frame nil nil #'string=))
-         (target (car (llm-test--decision-literals setup))))
-    (when (and (not (alist-get "active" minibuffer nil nil #'string=))
-               (or (null target) (equal buffer target)))
-      (dolist (command
-               (llm-test--decision-pending-setup commands nil state))
-        (llm-test--log "[Decision setup] Run %s in %s" command buffer)
-        (llm-test--decision-act emacs-info (list 'command command))
-        (sit-for 0.1)))))
-
-(defun llm-test--run-legacy-decision-test (provider emacs-info setup test
-                                           &optional plan)
-  "Try SETUP and TEST using PROVIDER in EMACS-INFO.
-Return a test result on a confident verdict, or nil to use chat."
-  (let ((instructions (format "Setup instructions:\n%s\n\nTest to execute:\n%s"
-                              setup test))
-        (llm-warn-on-nonfree nil)
-        (required-commands (llm-test--decision-named-commands setup))
-        (history nil) (observations nil)
-        (last-state nil) (stalls 0) (result nil)
-        (step 0) (continue t))
-    (while (and continue (< step llm-test-decision-max-actions))
-      (cl-incf step)
-      (let* ((state (read (llm-test--eval-in-emacs
-                          emacs-info llm-test--frame-state-elisp)))
-             (actions (seq-take
-                       (llm-test--decision-actions emacs-info instructions
-                                                   plan)
-                       252))
-             (choices nil)
-             (number 0))
-        (llm-test--log "[Decision frame %d]\n%s" step state)
-        (when (equal state last-state)
-          (cl-incf stalls))
-        (setq last-state state)
-        (when (>= stalls 3)
-          (setq continue nil))
-        (when continue
-          (dolist (action actions)
-            (push (cons (intern (format "a%d" number)) (nth 2 action))
-                  choices)
-            (cl-incf number))
-          (setq choices (nreverse choices))
-          (setq choices
-                (append choices
-                        '((pass . "Test objective is verified in the observed state")
-                          (fail . "Observed state contradicts the test objective")
-                          (handoff . "No offered action or literal can advance the test; unlisted text or Elisp is required"))))
-          (let* ((question
-                  (make-llm-question-choice
-                   :name 'action
-                   :instructions
-                   "Choose one action that advances the setup and test.  Select pass only when the expected result is directly verified in the observed state.  Select handoff if the needed input is absent from the choices."
-                   :choices choices))
-                 (answer (alist-get 'action
-                                    (llm-decide
-                                     provider (list question)
-                                     (format "Instructions:\n%s\n\nCurrent frame:\n%s\n\nSetup commands still needed:\n%s\n\nRecent actions:\n%s"
-                                             instructions state
-                                             (mapconcat
-                                              #'symbol-name
-                                              (llm-test--decision-pending-setup
-                                               required-commands history state)
-                                              ", ")
-                                             (mapconcat #'identity
-                                                        (reverse history) "\n")))))
-                 (choice (and (llm-decision-choice-p answer)
-                              (llm-decision-choice-choice answer)))
-                 (confidence (and (llm-decision-choice-p answer)
-                                  (llm-decision-choice-confidence answer))))
-            (llm-test--log "[Decision %d] %s (%.2f)" step choice
-                           (or confidence 0.0))
-            (cond
-             ((or (not confidence) (eq choice 'handoff))
-              (setq continue nil))
-             ((memq choice '(pass fail))
-              (let ((pending
-                     (llm-test--decision-pending-setup
-                      required-commands history state)))
-                (if pending
-                    (progn
-                      (push (format "Complete setup commands: %s"
-                                    (mapconcat #'symbol-name pending ", "))
-                            history)
-                      (dolist (command pending)
-                        (when (string-prefix-p
-                               "Major mode"
-                               (or (documentation command t) ""))
-                          (llm-test--log "[Decision setup] Run %s" command)
-                          (llm-test--decision-act
-                           emacs-info (list 'command command))
-                          (sit-for 0.1))))
-                  (let* ((verification
-                          (alist-get
-                           'passed
-                           (llm-decide
-                            provider
-                            (list
-                             (make-llm-question-bool
-                              :name 'passed
-                              :instructions
-                              "Has the test actually passed, based on the observed state and actions?"
-                              :true-description
-                              "The setup and test actions were completed and the expected outcome is visible."
-                              :false-description
-                              "An action is missing, the outcome is not visible, or the result differs from the expectation."))
-                            (format "Instructions:\n%s\n\nObserved frame:\n%s\n\nObserved action trajectory:\n%s"
-                                    instructions state
-                                    (mapconcat #'identity
-                                               (reverse
-                                                (seq-take observations 10))
-                                               "\n")))))
-                         (probability
-                          (and (llm-decision-bool-p verification)
-                               (llm-decision-bool-confidence
-                                verification))))
-                    (llm-test--log "[Decision verification] %.2f"
-                                   (or probability 0.0))
-                    (when (and probability
-                               (or (and (eq choice 'pass)
-                                        (>= probability 0.8))
-                                   (and (eq choice 'fail)
-                                        (<= probability 0.2))))
-                      (setq result
-                            (make-llm-test-result
-                             :passed-p (eq choice 'pass)
-                             :reason (format
-                                      "Decision verification %.2f: %s"
-                                      probability state))))
-                    (setq continue nil)))))
-             ((< confidence llm-test-decision-min-confidence)
-              (setq continue nil))
-             (t
-              (let* ((index (and (symbolp choice)
-                                 (string-match "\\`a\\([0-9]+\\)\\'"
-                                               (symbol-name choice))
-                                 (string-to-number (match-string 1
-                                                                  (symbol-name choice)))))
-                     (action (and index (nth index actions))))
-                (if (not action)
-                    (setq continue nil)
-                  (push (nth 2 action) history)
-                  (llm-test--log "[Decision action] %S" action)
-                  (llm-test--decision-act emacs-info action)
-                  (sit-for 0.1)
-                  (llm-test--decision-complete-mode-setup
-                   emacs-info setup required-commands)
-                  (let ((next-state
-                         (read (llm-test--eval-in-emacs
-                                emacs-info llm-test--frame-state-elisp))))
-                    (llm-test--log "[Decision frame after action %d]\n%s"
-                                   step next-state)
-                    (push (format "%s -> %s" (nth 2 action) next-state)
-                          observations))))))))))
-    result))
-
-(defun llm-test--run-catalog-decision-test (provider emacs-info setup test &optional plan)
-  "Execute PLAN through PROVIDER in EMACS-INFO for SETUP and TEST."
-  (if (not plan)
-      (llm-test--run-legacy-decision-test provider emacs-info setup test)
-    (let* ((actions (plist-get plan :actions))
-           (required (seq-filter (lambda (a) (eq (car a) 'verify)) actions))
-           (verified nil) (rejected nil) (history nil)
-           (result nil) (running t) (step 0))
-      (while (and running (< step llm-test-decision-max-actions))
-        (cl-incf step)
-        (let* ((state (read (llm-test--eval-in-emacs
-                             emacs-info llm-test--frame-state-elisp)))
-               (frame (condition-case nil
-                          (json-parse-string state :object-type 'alist
-                                             :false-object nil :null-object nil)
-                        (error nil)))
-               (minibuffer-active
-                (alist-get 'active (alist-get 'minibuffer frame)))
-               (available
-                (seq-remove
-                 (lambda (a)
-                   (or (member a verified)
-                       (equal state (cdr (assoc a rejected)))
-                       (pcase (car a)
-                         ('minibuffer-input (not minibuffer-active))
-                         ((or 'buffer-input 'command 'verify)
-                          minibuffer-active))))
-                 actions))
-               (choices (cl-loop for a in available for i from 0
-                                 collect (cons (intern (format "a%d" i))
-                                               (format "%s/%s: %s" (car a)
-                                                       (cadr a) (nth 2 a)))))
-               (context (format "YAML setup:\n%s\nTest:\n%s\nPlan:\n%s\nCurrent frame:\n%s\nFull action and judgment history:\n%s"
-                                setup test (plist-get plan :instructions) state
-                                (mapconcat #'identity (reverse history) "\n")))
-               (answer (alist-get
-                        'action
-                        (and choices
-                             (llm-decide
-                              provider
-                              (list (make-llm-question-choice
-                                     :name 'action :choices choices
-                                     :instructions "Choose the next action from the plan. Use the history to avoid repeating completed input or toggling enabled modes. Verify only after all setup and typing are complete. Fail only for an observed contradiction, not an unfinished step."))
-                              context))))
-               (choice (and (llm-decision-choice-p answer)
-                            (llm-decision-choice-choice answer)))
-               (confidence (and (llm-decision-choice-p answer)
-                                (llm-decision-choice-confidence answer)))
-               (index (cl-position choice choices :key #'car))
-               (action (and index (nth index available))))
-          (llm-test--log "[Decision frame %d]\n%s" step state)
-          (llm-test--log "[Decision history] %S" (reverse history))
-          (llm-test--log "[Decision choices] %S" choices)
-          (llm-test--log "[Decision %d] %s (%s)" step choice confidence)
-          (cond
-           ((or (null action) (null confidence)
-                (< confidence llm-test-decision-min-confidence))
-            (setq running nil))
-           ((memq (car action) '(fail judge))
-            (push (format "FAIL: %S" action) history)
-            (setq result (make-llm-test-result :passed-p nil
-                                               :reason (cadr action))
-                  running nil))
-           ((eq (car action) 'verify)
-            (let* ((judgment
-                    (alist-get
-                     'verified
-                     (llm-decide
-                      provider
-                      (list (make-llm-question-bool
-                             :name 'verified
-                             :instructions (format "Is this assertion supported by the observed state after completing the required setup and input? %s" (cadr action))
-                             :true-description "The assertion is visibly satisfied and required actions are complete."
-                             :false-description "The assertion is false, unobserved, or premature."))
-                      context)))
-                   (probability (and (llm-decision-bool-p judgment)
-                                     (llm-decision-bool-confidence judgment))))
-              (push (format "Verify %S: probability %s" (cadr action)
-                            probability) history)
-              (llm-test--log "[Verification] %s" (car history))
-              (if (and probability (>= probability 0.8))
-                  (progn
-                    (push action verified)
-                    (when (= (length verified) (length required))
-                      (setq result (make-llm-test-result
-                                    :passed-p t :reason
-                                    (mapconcat #'identity (reverse history) "\n"))
-                            running nil)))
-                (setf (alist-get action rejected nil nil #'equal) state))))
-           (t
-            (llm-test--log "[Decision action] %S" action)
-            (let ((outcome
-                   (condition-case err
-                       (llm-test--decision-act emacs-info action)
-                     (error
-                      (setq running nil)
-                      (llm-test--log "[Decision action error] %s"
-                                     (error-message-string err))
-                      (format "Execution error: %s"
-                              (error-message-string err))))))
-              (sit-for 0.1)
-              (let ((after (read (llm-test--eval-in-emacs
-                                  emacs-info llm-test--frame-state-elisp))))
-                (push (format "Action %S => %s\nFrame after: %s"
-                              action outcome after) history)
-                (llm-test--log "[Decision frame after action %d]\n%s"
-                               step after)))))))
-      result)))
+(defun llm-test--parse-action-item (item)
+  "Validate one JSON action alist ITEM and return an `llm-test--action'."
+  (let* ((kind (alist-get "kind" item nil nil #'string=))
+         (value (alist-get "value" item nil nil #'string=))
+         (description (alist-get "description" item nil nil #'string=))
+         (optional (alist-get "optional" item nil nil #'string=))
+         (context (alist-get "context" item nil nil #'string=)))
+    (unless (memq optional '(nil t))
+      (error "Action optional must be a boolean: %S" item))
+    (when (equal kind "input")
+      (pcase context
+        ("buffer" (setq kind "buffer-input"))
+        ("minibuffer" (setq kind "minibuffer-input"))
+        (_ (error "Input requires a buffer or minibuffer context: %S" item))))
+    (unless (and (member kind '("command" "key" "buffer-input" "minibuffer-input"
+                                "request-input" "wait"))
+                 (stringp value)
+                 (stringp description) (< 0 (length description) 501))
+      (error "Invalid planned action: %S" item))
+    (pcase kind
+      ("command"
+       (unless (and (< 0 (length value) 4001) (llm-test--user-command-p value))
+         (error "Invalid or disallowed command: %S" value))
+       (setq value (intern value) context "buffer"))
+      ("buffer-input"
+       (unless (< 0 (length value) 4001)
+         (error "Buffer input length out of range"))
+       (setq context "buffer"))
+      ("minibuffer-input"
+       ;; Minibuffer replies are single-line data confirmed separately with RET;
+       ;; trailing newlines pasted into a minibuffer corrupt completion/parsing.
+       (setq value (replace-regexp-in-string "[\r\n]+\\'" "" value))
+       (when (or (string-empty-p value) (> (length value) 4000))
+         (error "Minibuffer input must contain non-newline text; use key RET to confirm"))
+       (setq context "minibuffer"))
+      ("key"
+       (unless (and (< 0 (length value) 4001)
+                    (condition-case nil (kbd value) (error nil)))
+         (error "Invalid key notation: %S" value))
+       (setq value (llm-test--canonical-key value))
+       (unless (member context '(nil "buffer" "minibuffer" "key-prompt"))
+         (error "Invalid key context: %S" context))
+       (setq context (or context "buffer")))
+      ("request-input"
+       (unless (< 0 (length value) 4001)
+         (error "Request-input description length out of range"))
+       (unless (member context '(nil "buffer" "minibuffer" "key-prompt"))
+         (error "Invalid request-input context: %S" context))
+       (setq context (or context "buffer")))
+      ("wait"
+       (setq value 3 context "buffer")))
+    (make-llm-test--action :kind (intern kind)
+                           :value value
+                           :description description
+                           :optional optional
+                           :context context)))
 
 (defun llm-test--parse-stage-plan (object)
-  "Validate a milestone plan OBJECT, preserving repeated action occurrences."
+  "Validate parsed stage-plan alist OBJECT into an internal plan plist."
   (let ((instructions (alist-get "instructions" object nil nil #'string=))
         (stages (alist-get "stages" object nil nil #'string=))
         (total 0) parsed)
@@ -2570,323 +1592,465 @@ Return a test result on a confident verdict, or nil to use chat."
       (let* ((goal (alist-get "goal" stage nil nil #'string=))
              (items (alist-get "actions" stage nil nil #'string=))
              (checks (alist-get "checks" stage nil nil #'string=))
-             (items
-              (append items
-                      (mapcar (lambda (check)
-                                (let ((text (if (stringp check) check
-                                              (alist-get "text" check nil nil #'string=)))
-                                      (source (and (listp check)
-                                                   (alist-get "source" check nil nil #'string=)))
-                                      (role (and (listp check)
-                                                 (alist-get "role" check nil nil #'string=))))
-                                  (unless (member role '(nil "assertion" "progress"))
-                                    (error "Invalid check role"))
-                                  (unless (and (stringp text) (< 0 (length text) 1001)
-                                               (or (stringp check)
-                                                   (and (listp source) source
-                                                        (seq-every-p #'stringp source))))
-                                    (error "Invalid milestone check"))
-                                  `((kind . ,(if (equal role "progress") "progress" "verify"))
-                                    (value . ,text)
-                                    (description . "Milestone assertion")
-                                    (optional . nil) (check-source . ,source)))) checks)))
-             ;; The required goal is itself a milestone postcondition.
-             (items (if (or (assoc "requirements" stage #'string=)
-                            (seq-some
-                             (lambda (item)
-                               (equal (alist-get "kind" item nil nil #'string=)
-                                      "verify")) items))
-                        items
-                      (append items
-                              (list `((kind . "verify") (value . ,goal)
-                                      (description . "Milestone postcondition")
-                                      (optional . nil))))))
-             (catalog (llm-test--parse-action-plan
-                       (json-encode
-                        `(:instructions ,instructions :actions ,(vconcat items)))
-                       nil t (assoc "requirements" stage #'string=)))
-             (actions (plist-get catalog :actions)))
+             (reqs (alist-get "requirements" stage nil nil #'string=))
+             (actions (mapcar #'llm-test--parse-action-item items))
+             (verify-actions
+              (mapcar
+               (lambda (check)
+                 (let ((text (if (stringp check) check
+                               (alist-get "text" check nil nil #'string=)))
+                       (source (and (listp check)
+                                    (alist-get "source" check nil nil #'string=))))
+                   (unless (and (stringp text) (< 0 (length text) 1001)
+                                (or (stringp check)
+                                    (and (listp source) source
+                                         (seq-every-p #'stringp source))))
+                     (error "Invalid milestone check: %S" check))
+                   (make-llm-test--action :kind 'verify
+                                          :value text
+                                          :description "Milestone assertion"
+                                          :optional nil
+                                          :source source)))
+               checks))
+             (all-actions (append actions verify-actions))
+             (parsed-reqs nil))
         (unless (and (stringp goal) (< 0 (length goal) 1001))
           (error "Stage requires an observable goal"))
-        (cl-incf total (length actions))
-        (when (> total 60) (error "Plan exceeds 60 actions"))
-        (setq actions
-              (cl-mapcar
-               (lambda (action item)
-                 (let ((optional (alist-get "optional" item nil nil #'string=))
-                       (context (alist-get "context" item nil nil #'string=)))
-                   (unless (memq optional '(nil t))
-                     (error "Action optional must be a boolean"))
-                   (unless (member context '(nil "buffer" "minibuffer" "key-prompt"))
-                     (error "Invalid action context: %S" context))
-                   (append action (list optional context)
-                           (when (alist-get "check-source" item nil nil #'string=)
-                             (list (alist-get "check-source" item nil nil #'string=))))))
-               actions items))
-        (let ((requirements (assoc "requirements" stage #'string=)))
-          (when requirements
-            (unless (and (listp (cdr requirements))
-                         (<= (length (cdr requirements)) 12))
-              (error "Stage requirements must be a list of at most 12 items"))
-            (setq requirements
-                  (mapcar
-                   (lambda (item)
-                     (let ((kind (alist-get "kind" item nil nil #'string=))
-                           (value (alist-get "value" item nil nil #'string=))
-                           (source (alist-get "source" item nil nil #'string=)))
-                       (unless (and (member kind
-                                            '("selected-buffer" "selected-buffer-prefix"
-                                              "selected-buffer-suffix" "mode-enabled"
-                                              "command" "key" "buffer-input"
-                                              "minibuffer-input" "observed"))
-                                    (stringp value) (< 0 (length value) 20001))
-                         (error "Invalid prerequisite contract"))
-                       (when (and (member kind '("command" "mode-enabled"))
-                                  (not (llm-test--user-command-p value)))
-                         (error "Prerequisite %s requires a native symbol name, not a display label: %s"
-                                kind value))
-                       (append
-                        (list (intern kind)
-                              (if (equal kind "key")
-                                  (llm-test--canonical-key value) value))
-                        (when source
-                          (unless (and (listp source) (< 0 (length source) 13)
-                                       (seq-every-p #'stringp source))
-                            (error "Invalid prerequisite source line IDs"))
-                          (list source)))))
-                   (cdr requirements)))
-            (push (list :goal goal :actions actions
-                        :requirements requirements) parsed))
-          (unless (assoc "requirements" stage #'string=)
-            (push (list :goal goal :actions actions) parsed)))))
+        (cl-incf total (length all-actions))
+        (when (> total 60)
+          (error "Plan exceeds 60 actions and checks"))
+        (when reqs
+          (unless (and (listp reqs) (<= (length reqs) 12))
+            (error "Stage requirements must be a list of at most 12 items"))
+          (setq parsed-reqs
+                (mapcar
+                 (lambda (req)
+                   (let ((kind (alist-get "kind" req nil nil #'string=))
+                         (value (alist-get "value" req nil nil #'string=))
+                         (source (alist-get "source" req nil nil #'string=)))
+                     (unless (and (member kind '("command" "key"))
+                                  (stringp value) (< 0 (length value) 201)
+                                  (listp source) (< 0 (length source) 13)
+                                  (seq-every-p #'stringp source))
+                       (error "Invalid requirement contract: %S" req))
+                     (when (and (equal kind "command")
+                                (not (llm-test--user-command-p value)))
+                       (error "Requirement command must be a valid user command: %s"
+                              value))
+                     (list (intern kind)
+                           (if (equal kind "key")
+                               (llm-test--canonical-key value) value)
+                           source)))
+                 reqs)))
+        (push (list :goal goal :actions all-actions :requirements parsed-reqs)
+              parsed)))
     (unless (seq-some (lambda (stage)
-                        (seq-some (lambda (action) (eq (car action) 'verify))
-                                  (plist-get stage :actions))) parsed)
-      (error "Plan must preserve at least one original assertion"))
+                        (seq-some (lambda (a)
+                                    (eq (llm-test--action-kind a) 'verify))
+                                  (plist-get stage :actions)))
+                      parsed)
+      (error "Plan must contain at least one verification check"))
     (list :instructions instructions :stages (nreverse parsed))))
 
+(defun llm-test--parse-action-plan (response)
+  "Validate JSON string RESPONSE as an ordered stage plan."
+  (llm-test--parse-stage-plan
+   (json-parse-string (llm-test--strip-json-fences response)
+                      :object-type 'alist
+                      :array-type 'list
+                      :false-object nil
+                      :null-object nil)))
+
+(defun llm-test--plan-schema (sources)
+  "Build the JSON schema for action planning using source IDs from SOURCES."
+  (let ((source-enum (vconcat (mapcar #'car sources))))
+    `(:type "object"
+      :properties
+      (:instructions (:type "string")
+       :stages
+       (:type "array"
+        :items
+        (:type "object"
+         :properties
+         (:goal (:type "string")
+          :actions
+          (:type "array"
+           :items
+           (:type "object"
+            :properties
+            (:kind (:type "string"
+                    :enum ["command" "key" "buffer-input" "minibuffer-input"
+                           "request-input" "wait"])
+             :value (:type "string")
+             :description (:type "string")
+             :optional (:type "boolean")
+             :context (:type "string"
+                       :enum ["buffer" "minibuffer" "key-prompt"]))
+            :required ["kind" "value" "description" "optional" "context"]
+            :additionalProperties :false))
+          :checks
+          (:type "array" :minItems 0 :maxItems 12
+           :items
+           (:type "object"
+            :properties
+            (:text (:type "string")
+             :source (:type "array" :minItems 1 :maxItems 12
+                      :items (:type "string" :enum ,source-enum)))
+            :required ["text" "source"]
+            :additionalProperties :false))
+          :requirements
+          (:type "array" :minItems 0 :maxItems 12
+           :items
+           (:type "object"
+            :properties
+            (:kind (:type "string" :enum ["command" "key"])
+             :value (:type "string")
+             :source (:type "array" :minItems 1 :maxItems 12
+                      :items (:type "string" :enum ,source-enum)))
+            :required ["kind" "value" "source"]
+            :additionalProperties :false)))
+         :required ["goal" "actions" "checks" "requirements"]
+         :additionalProperties :false)))
+      :required ["instructions" "stages"]
+      :additionalProperties :false)))
+
+(defconst llm-test--planning-instructions
+  "Plan an Emacs UI test as ordered goal stages with suggested user actions.
+Return JSON with instructions and stages (1-12 stages, <=60 total actions+checks).
+Each stage has: goal, actions, checks, and requirements.
+
+Original specification rules:
+- Preserve every setup requirement, explicit ordering dependency, literal text,
+  and requested assertion, including deliberately false assertions.
+- checks: ONLY assertions explicitly requested in the original test, each with
+  text and source line IDs. Use checks=[] for setup or work-only stages.
+  Preserve temporal scope: put checks of transient states in their own stage
+  before later mutations, and keep work for a final check in one stage.
+- requirements: ONLY interactive commands or key bindings explicitly named
+  verbatim in the original specification (with source line IDs). Leave empty
+  for ordinary-language operations whose method is flexible.
+
+Action suggestions (alternatives, not a fixed script):
+- command: interactive Emacs command name (no arguments, context=buffer).
+  Include every required setup mode and interactive command in actions.
+- buffer-input: exact literal text for a buffer (context=buffer). For multi-line
+  literal text, prefer one buffer-input with literal \\n between lines rather
+  than splitting with RET.
+- minibuffer-input: exact literal reply to a prompt (context=minibuffer, no
+  trailing newline). Pair prompting commands with separate minibuffer-input
+  and key RET actions.
+- key: one Emacs kbd binding. Use context=minibuffer for prompt keys (e.g. RET,
+  TAB), context=key-prompt for single-key echo-area prompts, and context=buffer
+  otherwise.
+- request-input: declare a value only discoverable at runtime (never invent a
+  placeholder literal).
+- wait: ONLY for real asynchronous operations (subprocesses, network calls),
+  never for synchronous editing or verification.
+
+Emacs conventions:
+- When opening a new buffer with switch-to-buffer, supply a buffer name
+  minibuffer-input before RET; if the current buffer is already writable and no
+  separate buffer is requested, configure it directly.
+- To set a variable interactively, use command set-variable (replying with the
+  variable name + RET, then the Lisp-syntax value—double-quoted for strings—
+  + RET) in the same stage as the edit that exercises it.
+- Use native help to check actual command behavior and prompt formats. Never
+  generate eval, file-loading, or shell commands."
+  "Concise, general planning guidance for Emacs decision tests.")
+
+(defun llm-test--mandatory-operation-p (requirement setup test)
+  "Return non-nil when REQUIREMENT is named verbatim in SETUP or TEST.
+Validates REQUIREMENT's cited source line IDs against SETUP and TEST."
+  (and (memq (car requirement) '(command key))
+       (let* ((kind (car requirement))
+              (value (cadr requirement))
+              (ids (nth 2 requirement))
+              (lines (llm-test--spec-source-lines setup test))
+              (valid-ids (and (listp ids) ids (<= (length ids) 12)
+                              (seq-every-p (lambda (id) (assoc id lines)) ids)))
+              (source (and valid-ids
+                           (mapconcat (lambda (id) (or (cdr (assoc id lines)) ""))
+                                      ids " ")))
+              (names (if (eq kind 'key)
+                         (pcase value
+                           ("RET" '("RET" "Return" "Enter" "C-m"))
+                           ("TAB" '("TAB" "Tab" "C-i"))
+                           ("SPC" '("SPC" "Space"))
+                           ("ESC" '("ESC" "Escape"))
+                           ("DEL" '("DEL" "Backspace"))
+                           (_ (list value)))
+                       (list value)))
+              (case-fold-search nil))
+         (and source
+              (seq-some
+               (lambda (name)
+                 (string-match-p
+                  (concat "\\(?:\\`\\|[^[:alnum:]-]\\)"
+                          (regexp-quote name)
+                          "\\(?:\\'\\|[^[:alnum:]-]\\)")
+                  source))
+               names)))))
+
+(defun llm-test--operation-before-check-p (requirement check)
+  "Return non-nil when REQUIREMENT precedes CHECK in original source order."
+  (let* ((test-lines (seq-filter (lambda (id) (string-prefix-p "test-" id))
+                                 (and check (llm-test--action-source check))))
+         (limit (and test-lines
+                     (apply #'max (mapcar
+                                   (lambda (id) (string-to-number (substring id 5)))
+                                   test-lines)))))
+    (or (not limit)
+        (seq-every-p
+         (lambda (id) (or (string-prefix-p "setup-" id)
+                          (<= (string-to-number (substring id 5)) limit)))
+         (nth 2 requirement)))))
+
+(defun llm-test--original-work-scope (setup test check)
+  "Return SETUP and TEST text up through the source lines cited by CHECK."
+  (let* ((ids (seq-filter (lambda (id) (string-prefix-p "test-" id))
+                          (and check (llm-test--action-source check))))
+         (limit (and ids
+                     (apply #'max (mapcar
+                                   (lambda (id) (string-to-number (substring id 5)))
+                                   ids)))))
+    (concat "Original setup:\n" setup
+            "\nOriginal test through this assertion:\n"
+            (if limit
+                (mapconcat #'identity (seq-take (split-string test "\n") limit) "\n")
+              test))))
+
+(defun llm-test--plan-decision-actions
+    (provider setup test &optional emacs-info original-test)
+  "Ask PROVIDER for an ordered stage plan covering SETUP and TEST.
+EMACS-INFO supplies native command help and subprocess validation inventories.
+ORIGINAL-TEST excludes repair feedback when validating source quotations."
+  (unless (memq 'json-response (llm-capabilities provider))
+    (error "Planner provider does not advertise JSON schema support"))
+  (let* ((orig-test (or original-test test))
+         (reference (llm-test--planning-reference emacs-info setup orig-test))
+         (sources (llm-test--spec-source-lines setup orig-test))
+         (schema (llm-test--plan-schema sources))
+         (prompt
+          (llm-make-chat-prompt
+           (format "Setup:\n%s\n\nTest:\n%s\n\nOriginal source line IDs:\n%s\n\nNative mode commands and documentation:\n%s"
+                   setup test
+                   (mapconcat (lambda (entry) (format "%s: %s" (car entry) (cdr entry)))
+                              sources "\n")
+                   (or (plist-get reference :docs) ""))
+           :context llm-test--planning-instructions
+           :response-format schema
+           :temperature 0))
+         (object (llm-test--chat-json-sync provider prompt "Planner"))
+         (plan (llm-test--parse-stage-plan object)))
+    ;; Drop invalid initial route proposals rather than rejecting faithful goals.
+    (when reference
+      (let ((known-keys (plist-get reference :keys))
+            (known-cmds (plist-get reference :commands)))
+        (dolist (stage (plist-get plan :stages))
+          (setf (plist-get stage :actions)
+                (seq-filter
+                 (lambda (action)
+                   (let ((valid
+                          (pcase (llm-test--action-kind action)
+                            ('key
+                             (or (member (llm-test--action-value action) known-keys)
+                                 (and (equal (llm-test--action-context action) "key-prompt")
+                                      (= (length (kbd (llm-test--action-value action))) 1))))
+                            ('command
+                             (member (symbol-name (llm-test--action-value action))
+                                     known-cmds))
+                            (_ t))))
+                     (unless valid
+                       (llm-test--log "[Rejected initial route] %S" action))
+                     valid))
+                 (plist-get stage :actions))))))
+    ;; Validate source citations and requirement symbols.
+    (dolist (stage (plist-get plan :stages))
+      (dolist (action (plist-get stage :actions))
+        (when (and (eq (llm-test--action-kind action) 'verify)
+                   (llm-test--action-source action)
+                   (seq-some (lambda (id) (not (assoc id sources)))
+                             (llm-test--action-source action)))
+          (error "Assertion cites an unknown original source line")))
+      (dolist (req (plist-get stage :requirements))
+        (when (seq-some (lambda (id) (not (assoc id sources))) (nth 2 req))
+          (error "Requirement cites an unknown original source line: %S" req))
+        (when reference
+          (pcase (car req)
+            ('command
+             (unless (member (cadr req) (plist-get reference :commands))
+               (error "Requirement command absent from native commands: %s" (cadr req))))
+            ('key
+             (unless (member (cadr req) (plist-get reference :keys))
+               (error "Requirement key absent from native bindings: %s" (cadr req))))))))
+    ;; Verify every setup mode resolved in the subprocess appears in the plan.
+    (let* ((setup-candidates (llm-test--candidate-mode-names setup))
+           (setup-modes
+            (if reference
+                (seq-filter (lambda (m) (member (symbol-name m) setup-candidates))
+                            (plist-get reference :modes))
+              (mapcar #'intern setup-candidates)))
+           (all-actions (cl-loop for stage in (plist-get plan :stages)
+                                 append (plist-get stage :actions))))
+      (dolist (mode setup-modes)
+        (unless (seq-some
+                 (lambda (action)
+                   (and (memq (llm-test--action-kind action)
+                              '(command minibuffer-input verify))
+                        (string-match-p
+                         (regexp-opt (list (symbol-name mode)) 'symbols)
+                         (format "%s" (llm-test--action-value action)))))
+                 all-actions)
+          (error "Plan omits setup mode %s; include its command action in setup (keeping checks=[] for setup-only stages)"
+                 mode))))
+    (llm-test--log "[Plan instructions] %s" (plist-get plan :instructions))
+    (llm-test--log "[Action plan] %S" plan)
+    (when reference
+      (setf (plist-get plan :reference) reference)
+      (setf (plist-get plan :native-help) (plist-get reference :docs)))
+    plan))
+
+(defun llm-test--audit-action-plan (provider setup test plan)
+  "Use PROVIDER to check PLAN for defects against SETUP and TEST."
+  (let* ((print-escape-newlines t)
+         (procedure (list :instructions (plist-get plan :instructions)
+                          :stages (plist-get plan :stages)))
+         (context (format "Original setup:\n%s\nOriginal test:\n%s\nProposed procedure:\n%S\nNative command help:\n%s"
+                          setup test procedure (or (plist-get plan :native-help) "")))
+         (answers
+          (llm-decide
+           provider
+           (list
+            (make-llm-question-bool
+             :name 'constraints
+             :instructions "Does the plan preserve all original assertions (including false ones) and literal input constraints?"
+             :true-description "Original assertions and literal constraints are preserved."
+             :false-description "An original assertion or literal constraint is altered or dropped.")
+            (make-llm-question-bool
+             :name 'coverage
+             :instructions "Do the ordered stages cover all requested setup, operations, and assertions? Runtime-only inputs may use request-input."
+             :true-description "Every required part is covered."
+             :false-description "A required setup step, operation, or assertion is missing.")
+            (make-llm-question-bool
+             :name 'ordering
+             :instructions "Does the stage order preserve every explicit then/before/after dependency?"
+             :true-description "All explicit ordering dependencies are respected."
+             :false-description "An explicit ordering dependency is reversed.")
+            (make-llm-question-bool
+             :name 'behavior
+             :instructions "Are the requested operations compatible with Emacs native behavior? Minor route guesses are recoverable; reject direct contradictions or unsafe operations."
+             :true-description "Operations agree with native Emacs behavior."
+             :false-description "An operation directly contradicts native help or is unsafe."))
+           context))
+         problems)
+    (llm-test--log "[Plan audit context]\n%s" context)
+    (dolist (answer answers)
+      (let ((probability (and (llm-decision-bool-p (cdr answer))
+                              (llm-decision-bool-confidence (cdr answer)))))
+        (llm-test--log "[Plan audit] %s: %s" (car answer) probability)
+        (when (and probability (<= probability 0.2))
+          (push (pcase (car answer)
+                  ('constraints
+                   "Preserve every original assertion and literal constraint exactly")
+                  ('coverage
+                   "Include every required setup step, operation, prompt confirmation, and assertion")
+                  ('ordering
+                   "Preserve every explicit then/before/after dependency")
+                  (_ "Correct command behavior or input format using native help"))
+                problems))))
+    (when problems (mapconcat #'identity problems "; "))))
+
+(defun llm-test--decision-act (emacs-info action)
+  "Execute `llm-test--action' ACTION in EMACS-INFO and return a status string."
+  (let ((kind (llm-test--action-kind action))
+        (value (llm-test--action-value action)))
+    (pcase kind
+      ('wait
+       (sit-for 3)
+       "Waited 3 seconds; observe the UI again")
+      ('focus-window
+       (let ((target-buf (llm-test--action-buffer action)))
+         (unless (and (integerp value) (>= value 0) (stringp target-buf))
+           (error "Invalid visible window target"))
+         (llm-test--eval-in-emacs
+          emacs-info
+          (format
+           "(let* ((wins (seq-remove
+                          (lambda (w) (string= (buffer-name (window-buffer w)) \"*Warnings*\"))
+                          (window-list nil 'no-minibuf)))
+                   (window (nth %d wins)))
+              (unless (and (window-live-p window)
+                           (equal (buffer-name (window-buffer window)) %S))
+                (error \"Visible window target changed; observe again\"))
+              (select-window window)
+              (buffer-name (window-buffer window)))"
+           value target-buf))))
+      ('key
+       (llm-test--eval-in-emacs
+        emacs-info
+        (format "(progn (setq unread-command-events
+                              (append unread-command-events
+                                      (listify-key-sequence (kbd %S))))
+                        \"Keys queued\")"
+                value)))
+      ('command
+       (llm-test--eval-in-emacs
+        emacs-info
+        (format "(progn (run-at-time 0 nil (lambda ()
+                          (with-current-buffer (window-buffer (selected-window))
+                            (call-interactively '%s))))
+                        \"Command scheduled\")"
+                value)))
+      ('buffer-input
+       (llm-test--eval-in-emacs
+        emacs-info
+        (format "(if (active-minibuffer-window)
+                     (error \"Wrong input context\")
+                   (with-current-buffer (window-buffer (selected-window))
+                     (undo-boundary)
+                     (let ((before buffer-undo-list))
+                       (atomic-change-group (execute-kbd-macro %S))
+                       (when (listp buffer-undo-list)
+                         (let (head (cur buffer-undo-list))
+                           (while (and cur (not (eq cur before)))
+                             (when (car cur) (push (car cur) head))
+                             (setq cur (cdr cur)))
+                           (setq buffer-undo-list (nconc (nreverse head) before))))
+                       (undo-boundary)))
+                   \"Text entered\")"
+                value)))
+      ('minibuffer-input
+       (llm-test--eval-in-emacs
+        emacs-info
+        (format "(if (active-minibuffer-window)
+                     (progn (llm-test--paste-minibuffer-text %S) \"Text entered\")
+                   (error \"Wrong input context\"))"
+                value)))
+      (_ (error "Unsupported action kind: %S" kind)))))
+
 (defvar llm-test--decision-history nil
-  "Action and judgment history retained for chat handoff.")
+  "Ordered action and observation log from the latest decision run.")
 
 (defconst llm-test--decision-observation-guide
-  "The frame is the current observation. Window lines are visible display text. \
-A newline character at the end of an entry is a hard buffer newline; entries \
-without it indicate visual wrapping. Point is a character offset; point-line \
-is the logical line number (starting at 1), point-column the column, and \
-point-line-text the visible text at point. The active \
-minibuffer reports its prompt, literal input, and rendered display (including \
-inline completion candidates). Minibuffer point-index is the zero-based cursor \
-offset within its input; input-length is the input size. Literal typing inserts \
-at that cursor, not automatic replacement. C-a moves to the input beginning; \
-C-k then clears its contents. C-g aborts the command and can invalidate runtime \
-values, so do not use it merely to clear incorrect input. An input-request describes a \
-single-key prompt, such as a confirmation, even without an active minibuffer. \
-Its prompt is the echo-area text while the command waits for a key. \
-Pending-display means an anonymous timed input poll or idle display computation; \
-it is not a key question or proof that missing UI content is contradicted. While \
-input-request is present, keys go directly to that reader; normal command-map \
-bindings do not describe its answer keys, so key-bindings is empty. Older observations in the \
-history do not describe the current frame. Verify only facts with evidence; \
-absence of evidence is not an observed contradiction. The key-bindings field \
-reports how the procedure's keys are routed in the current context, including \
-mode remapping; this can show a mode's effect even without a minor-mode indicator. \
-Compare visible-start/end with point-min/max to establish whether all accessible \
-buffer text is visible. When the bounds match, all accessible text is on screen; \
-when display-transformed is false, the lines then provide complete evidence \
-about hard newlines and wrapping. When display-transformed is true, display \
-properties or folding may hide characters; do not infer their underlying text. \
-Highlights describe visible overlay faces and their text, including selections \
-or transient matches."
-  "General interpretation of decision observations.")
+  "Frame guide: windows[].lines are visible display lines (a trailing \\n is a
+hard newline; entries without \\n are visual wraps). point, point-line (1-based),
+point-column, and point-line-text show the cursor. When visible-start/end match
+point-min/max and display-transformed is false, all buffer text is visible; when
+display-transformed is true, overlays or folding may hide text. highlights lists
+visible overlay faces/text. minibuffer reports prompt, input, point-index,
+input-length, and rendered display; typing inserts at point-index (C-a then C-k
+clears input). input-request is a single-key echo-area prompt. selection-active
+and selection-controls report an active overriding selection keymap. Older
+history frames do not describe the current UI."
+  "Concise guide to the JSON frame state for decision queries.")
 
 (defun llm-test--decision-frame (emacs-info)
-  "Read a current frame from EMACS-INFO after bounded UI settling."
-  (let* ((state (read (llm-test--eval-in-emacs
-                       emacs-info llm-test--frame-state-elisp)))
-         (frame (json-parse-string state :object-type 'alist
-                                  :null-object nil))
-         (pending (alist-get 'pending-display frame)))
-    (when (and (numberp pending) (> pending 0))
-      (llm-test--log "[Observation settling] Timed input poll: %.2fs" pending)
-      (sit-for (min 0.5 (+ pending 0.05)))
-      (setq state (read (llm-test--eval-in-emacs
-                         emacs-info llm-test--frame-state-elisp))))
+  "Return the current JSON frame string from EMACS-INFO."
+  (let ((state (read (llm-test--eval-in-emacs
+                      emacs-info llm-test--frame-state-elisp))))
+    (unless (stringp state)
+      (error "Unexpected frame state: %S" state))
     state))
-
-(defun llm-test--run-stage-decision-test
-    (provider emacs-info setup test plan)
-  "Execute PLAN through PROVIDER in EMACS-INFO for SETUP and TEST."
-  (let ((stages (plist-get plan :stages))
-        (stage-index 0) (action-index 0) (verified nil)
-        (history nil) (result nil) (running t) (step 0)
-        (last-transient nil)
-        (print-escape-newlines t))
-    (llm-test--eval-in-emacs
-     emacs-info
-     (format "(setq llm-test--observed-keys '%S
-                    llm-test--observed-modes '%S)"
-             (delete-dups
-              (cl-loop for stage in stages
-                       append (cl-loop for action in (plist-get stage :actions)
-                                       when (eq (car action) 'key)
-                                       collect (cadr action))))
-             (delete-dups
-              (append
-               (llm-test--decision-named-commands (concat setup "\n" test))
-               (cl-loop for stage in stages
-                        append
-                        (cl-loop for action in (plist-get stage :actions)
-                                 for value = (cadr action)
-                                 for name = (if (symbolp value)
-                                                (symbol-name value) value)
-                                 when (and (memq (car action)
-                                                 '(command minibuffer-input))
-                                           (string-suffix-p "-mode" name))
-                                 collect (intern name)))))))
-    (while (and running (< step llm-test-decision-max-actions))
-      (cl-incf step)
-      (let* ((state (llm-test--decision-frame emacs-info))
-             (frame (json-parse-string state :object-type 'alist
-                                       :false-object nil :null-object nil))
-             (active (alist-get 'active (alist-get 'minibuffer frame)))
-             (key-request (alist-get 'input-request frame))
-             (stage (nth stage-index stages))
-             (catalog (plist-get stage :actions))
-             (operations (seq-filter
-                          (lambda (a) (memq (car a)
-                                            '(command key buffer-input
-						      minibuffer-input))) catalog))
-             (checks (seq-filter (lambda (a) (eq (car a) 'verify)) catalog))
-             (next (nth action-index operations))
-             (applicable
-              (and next (pcase (car next)
-                          ('minibuffer-input active)
-                          ((or 'buffer-input 'command)
-                           (not (or active key-request)))
-                          ('key
-                           (pcase (nth 4 next)
-                             ("buffer" (not (or active key-request)))
-                             ("minibuffer" active)
-                             ("key-prompt" key-request)
-                             (_ t)))
-                          (_ t))))
-             (_transient-observation
-              (let ((current (list (alist-get 'minibuffer frame) key-request)))
-                (when (and (not (equal current last-transient))
-                           (or active key-request
-                               (alist-get 'active (car last-transient))
-                               (cadr last-transient)))
-                  (push (format "Milestone %d, after operation %d: observed minibuffer %S; key prompt %S"
-                                (1+ stage-index) action-index
-                                (car current) key-request) history))
-                (setq last-transient current)))
-             (choices
-              (if next
-                  (append
-                   (when applicable
-                     (list (cons 'execute
-                                 (format "Execute operation %d/%d: %s/%s: %s"
-                                         (1+ action-index) (length operations)
-                                         (car next) (cadr next) (nth 2 next)))))
-                   (when (nth 3 next)
-                     '((skip . "Skip this optional response because its prompt is absent, or this positioning action because point is already at its exact named destination")))
-                   (unless (and (nth 3 next) (not applicable))
-                     '((unobserved . "Handoff: the next planned action cannot progress this observed state"))))
-                (append
-                 (cl-loop for check in checks for i from 0
-                          unless (memq i verified)
-                          return
-                          (list
-                           (cons (intern (format "v%d" i))
-                                 (format "Verify/%s: %s"
-                                         (cadr check) (nth 2 check)))
-                           (cons (intern (format "f%d" i))
-                                 (format "Fail/Observed contradiction of: %s"
-                                         (cadr check)))))
-                 '((unobserved . "Handoff: required evidence is not visible; neither Verify nor Fail is justified")))))
-             (context
-              (format "%s\nSetup:\n%s\nTest:\n%s\nPlan instructions:\n%s\nPrevious action and judgment history (past observations):\n%s\nCURRENT milestone %d/%d: %s\nCompleted operations in this milestone: %d/%d\nOrdered operations in this milestone:\n%s\nCURRENT frame:\n%s"
-                      llm-test--decision-observation-guide setup test
-                      (plist-get plan :instructions)
-                      (mapconcat #'identity (reverse history) "\n")
-                      (1+ stage-index) (length stages) (plist-get stage :goal) action-index
-                      (length operations)
-                      (cl-loop for op in operations for i from 0
-                               concat (format "%d [%s] %S\n" (1+ i)
-                                              (cond ((< i action-index) "done")
-                                                    ((= i action-index) "next")
-                                                    (t "pending")) op))
-                      state))
-             (answer
-              (alist-get
-               'action
-               (llm-decide
-                provider
-                (list (make-llm-question-choice
-                       :name 'action :choices choices
-                       :instructions
-                       (if next
-                           "Choose the next planned user action when applicable. For positioning, compare the named destination with point-line and point-line-text. Skip only an explicitly optional response whose prompt is absent or positioning already at its exact destination. Handoff if the planned action is inappropriate. This is a distinct operation occurrence: execute it even if the same command was used in an earlier occurrence. Use the remaining sequence to understand its purpose."
-                         "Choose Verify for an assertion supported by the current frame and action history, Fail for an observed contradiction, or Handoff for unavailable evidence. Judge this milestone using its current frame and recorded observations. An intermediate assertion can be supported by the observation recorded before its UI was dismissed; do not require it to remain current.")))
-                context)))
-             (choice (and (llm-decision-choice-p answer)
-                          (llm-decision-choice-choice answer)))
-             (confidence (and (llm-decision-choice-p answer)
-                              (llm-decision-choice-confidence answer))))
-        (llm-test--log "[Decision context %d]\n%s" step context)
-        (llm-test--log "[Decision choices] %S" choices)
-        (llm-test--log "[Decision %d] %s (%s)" step choice confidence)
-        (cond
-         ((or (not (assq choice choices)) (not confidence)
-              (< confidence llm-test-decision-min-confidence)
-              (eq choice 'unobserved))
-          (llm-test--log "[Decision handoff] %s (%s)" choice confidence)
-          (setq running nil))
-         ((eq choice 'skip)
-          (push (format "Skipped optional action: %S" next) history)
-          (cl-incf action-index))
-         ((eq choice 'execute)
-          (condition-case err
-              (let ((outcome (llm-test--decision-act emacs-info next)))
-                (llm-test--log "[Decision action] %S => %s" next outcome)
-                (push (format "Action %S => %s" next outcome) history)
-                (cl-incf action-index)
-                (sit-for 0.1))
-            (error
-             (push (format "Execution error: %s" (error-message-string err))
-                   history)
-             (llm-test--log "[Decision handoff] %s" (car history))
-             (setq running nil))))
-         ((string-prefix-p "f" (symbol-name choice))
-          (let ((check (nth (string-to-number
-                             (substring (symbol-name choice) 1)) checks)))
-            (push (format "Fail %S: confidence %s" (cadr check) confidence)
-                  history)
-            (setq result (make-llm-test-result
-                          :passed-p nil
-                          :reason (format "Observed contradiction: %s\n%s"
-                                          (cadr check) state))
-                  running nil)))
-         (t
-          (let* ((index (string-to-number (substring (symbol-name choice) 1)))
-                 (check (nth index checks)))
-            (push index verified)
-            (push (format "Verify %S: confidence %s" (cadr check) confidence)
-                  history)
-            (llm-test--log "[Verification] %s" (car history))
-            (when (= (length verified) (length checks))
-              (cl-incf stage-index)
-              (setq action-index 0 verified nil)
-              (when (= stage-index (length stages))
-                (setq result
-                      (make-llm-test-result
-                       :passed-p t
-                       :reason (format "All planned assertions verified\n%s"
-                                       (mapconcat #'identity
-                                                  (reverse history) "\n")))
-                      running nil))))))))
-    (setq llm-test--decision-history (reverse history))
-    result))
 
 (defconst llm-test--action-extension-schema
   '(:type "object"
@@ -2897,384 +2061,330 @@ or transient matches."
       (:type "object"
        :properties
        (:kind (:type "string"
-               :enum ["command" "key" "input" "wait"])
+               :enum ["command" "key" "buffer-input" "minibuffer-input" "wait"])
         :value (:type "string")
         :description (:type "string")
         :context (:type "string"
                   :enum ["buffer" "minibuffer" "key-prompt"]))
        :required ["kind" "value" "description" "context"]
        :additionalProperties :false)))
-    :required ["actions"] :additionalProperties :false)
-  "Schema for adding user operations without altering test assertions.")
-
-(defun llm-test--extend-decision-catalog (provider emacs-info context)
-  "Ask PROVIDER for missing user operations for CONTEXT in EMACS-INFO.
-Only returns proposals: chat never executes operations or changes assertions."
-  (unless (memq 'json-response (llm-capabilities provider))
-    (error "Catalog provider does not advertise JSON schema support"))
-  (let* ((llm-warn-on-nonfree nil)
-         (reference (llm-test--planning-reference emacs-info "" context))
-         (context (format "Active native key commands:\n%S\nNative help:\n%s\n\n%s"
-                          (llm-test--decision-key-actions emacs-info)
-                          (plist-get reference :docs) context))
-         (prompt
-          (llm-make-chat-prompt
-           context
-           :context
-           (concat
-            "Extend an Emacs decision agent's action catalog for its CURRENT "
-            "goal and observed UI. Return 1 to 16 useful alternative user "
-            "operations, including missing literal input. Operations are "
-            "independent choices, not an ordered script. Each has kind, value, "
-            "description and context. Kinds: command (interactive name without "
-            "arguments), key (one Emacs kbd binding), and input (literal text "
-            "without an implicit RET; context chooses its channel). Context "
-            "A wait (value=\"3\", context=buffer) observes an actual pending "
-            "asynchronous operation without relaunching it; otherwise omit it. "
-            "is buffer, minibuffer, or key-prompt. A command that prompts needs "
-            "separate input and confirmation choices. Supply those as well. "
-            "Include useful navigation, recovery or help inspection when "
-            "needed. Describe the operation's purpose and when it is useful. "
-            "Keep original text constraints, assertions, and explicit ordering. "
-            "Never change an assertion or write Elisp, eval expressions, load "
-            "files, or use an evaluation command. Use real native commands. "
-            "To set a variable interactively, use command set-variable (replying "
-            "with the variable name, RET, then its Lisp-syntax value—double-quoted "
-            "for strings—and RET). "
-            "To replace incorrect minibuffer input, propose C-a and C-k "
-            "before typing the new value. Literal typing inserts at point; "
-            "it does not replace existing input. C-g aborts the whole command "
-            "and may invalidate runtime values; it is not input clearing. "
-            "Copy values from the CURRENT frame, not an older observation. "
-            "The decision agent will choose and execute actions afterward.")
-           :response-format llm-test--action-extension-schema
-           :temperature 0))
-         response failure finished
-         (request
-          (llm-chat-async
-           provider prompt
-           (lambda (value) (setq response value finished t))
-           (lambda (type message)
-             (setq failure (format "%s: %s" type message) finished t)))))
-    (llm-test--log "[Catalog extension request]\n%s" context)
-    (let ((deadline (+ (float-time) 45)))
-      (while (and (not finished) (< (float-time) deadline)) (sit-for 0.1)))
-    (unless finished
-      (llm-cancel-request request)
-      (error "Catalog extension timed out"))
-    (when failure (error "Catalog extension failed: %s" failure))
-    (unless (stringp response) (error "Catalog extension returned no text"))
-    (llm-test--log "[Catalog extension response] %s" response)
-    (let* ((object (json-parse-string response :object-type 'alist
-                                    :array-type 'list))
-           (items (alist-get 'actions object)))
-      (or (llm-test--validated-catalog-actions emacs-info reference items)
-          (error "Catalog extension contained no valid operations")))))
+    :required ["actions"]
+    :additionalProperties :false)
+  "JSON schema for catalog expansion proposals.")
 
 (defun llm-test--validated-catalog-actions (emacs-info reference items)
-  "Validate ITEMS against native REFERENCE in EMACS-INFO without executing."
-      (unless (and (listp items) (< (length items) 17))
-        (error "Catalog proposals require 0 to 16 actions"))
-      (dolist (item items)
-        (unless (and (member (alist-get 'kind item)
-                             '("command" "key" "input" "buffer-input" "minibuffer-input" "wait"))
-                     (member (alist-get 'context item)
-                             '("buffer" "minibuffer" "key-prompt")))
-          (error "Invalid extension operation or context: %S" item)))
-      (when emacs-info
-        (let ((frame (json-parse-string (llm-test--decision-frame emacs-info)
-                                        :object-type 'alist :false-object nil)))
-          (when (alist-get 'input-request frame)
-            (dolist (item items)
-              (when (and (equal (alist-get 'kind item) "key")
-                         (= (length (kbd (alist-get 'value item))) 1))
-                (setf (alist-get 'context item) "key-prompt"))))))
-      ;; Reuse the defensive parser, supplying an internal dummy check.
-      (let (accepted)
-        (dolist (item items)
-          (condition-case err
-              (let* ((parsed
-                      (llm-test--parse-stage-plan
-                       `(("instructions" . "Additional choices")
-                         ("stages" . ((("goal" . "Additional choices")
-                                       ("actions" . (,item))
-                                       ("checks" . ("Internal validation"))))))))
-                     (action (car (plist-get
-                                   (car (plist-get parsed :stages)) :actions))))
-                (pcase (car action)
-                  ('command
-                   (unless (member (symbol-name (cadr action))
-                                   (plist-get reference :commands))
-                     (error "Unknown command: %s" (cadr action))))
-                  ('key
-                   (if (equal (nth 4 action) "key-prompt")
-                       (unless (= (length (kbd (cadr action))) 1)
-                         (error "Prompt reply must be one key"))
-                     (let ((binding
-                            (read (llm-test--eval-in-emacs
-                                   emacs-info
-                                   (format
-                                    "(with-current-buffer (window-buffer (selected-window))
-                                       (let ((binding (key-binding (kbd %S))))
-                                         (and (commandp binding) binding)))"
-                                    (cadr action))))))
-                       (unless (and (symbolp binding) binding
-                                    (llm-test--user-command-p
-                                     (symbol-name binding)))
-                         (error "Unavailable or evaluation key: %s"
-                                (cadr action)))))))
-                (push action accepted))
-            (error
-             (llm-test--log "[Rejected catalog proposal] %S: %s"
-                            item (error-message-string err)))))
-        (nreverse accepted)))
+  "Validate JSON action alists ITEMS against REFERENCE in EMACS-INFO."
+  (unless (and (listp items) (< (length items) 17))
+    (error "Catalog proposals require 0 to 16 actions"))
+  (let* ((frame (when emacs-info
+                  (json-parse-string (llm-test--decision-frame emacs-info)
+                                     :object-type 'alist
+                                     :false-object nil
+                                     :null-object nil)))
+         (has-input-request (and frame (alist-get 'input-request frame)))
+         accepted)
+    (dolist (item items)
+      (condition-case err
+          (let* ((item-copy (copy-alist item))
+                 (_ (when (and has-input-request
+                               (equal (alist-get "kind" item-copy nil nil #'string=) "key")
+                               (stringp (alist-get "value" item-copy nil nil #'string=))
+                               (= (length (kbd (alist-get "value" item-copy nil nil #'string=))) 1))
+                      (setf (alist-get "context" item-copy nil nil #'string=) "key-prompt")))
+                 (action (llm-test--parse-action-item item-copy)))
+            (pcase (llm-test--action-kind action)
+              ('command
+               (when reference
+                 (unless (member (symbol-name (llm-test--action-value action))
+                                 (plist-get reference :commands))
+                   (error "Unknown command: %s" (llm-test--action-value action)))))
+              ('key
+               (if (equal (llm-test--action-context action) "key-prompt")
+                   (unless (= (length (kbd (llm-test--action-value action))) 1)
+                     (error "Prompt reply must be one key"))
+                 (when emacs-info
+                   (let ((binding
+                          (read (llm-test--eval-in-emacs
+                                 emacs-info
+                                 (format
+                                  "(with-current-buffer (window-buffer (selected-window))
+                                     (let ((binding (key-binding (kbd %S))))
+                                       (and (commandp binding) binding)))"
+                                  (llm-test--action-value action))))))
+                     (unless (and (symbolp binding) binding
+                                  (llm-test--user-command-p (symbol-name binding)))
+                       (error "Unavailable or disallowed key: %s"
+                              (llm-test--action-value action))))))))
+            (push action accepted))
+        (error
+         (llm-test--log "[Rejected extension action] %S (%s)"
+                        item (error-message-string err)))))
+    (nreverse accepted)))
 
-(defun llm-test--review-decision-progress
-    (provider emacs-info context pending)
-  "Ask PROVIDER to review CONTEXT and PENDING prerequisite in EMACS-INFO.
-Only observed prerequisites may be acknowledged.  Recovery proposals use the
-same native validation as catalog extensions; assertions remain immutable."
+(defun llm-test--extend-decision-catalog
+    (provider emacs-info context &optional reference)
+  "Ask PROVIDER for missing user operations for CONTEXT in EMACS-INFO.
+Reuses cached REFERENCE when supplied instead of rescanning Emacs."
   (unless (memq 'json-response (llm-capabilities provider))
-    (error "Progress reviewer must advertise JSON schema support"))
-  (let* ((llm-warn-on-nonfree nil)
-         (reference (llm-test--planning-reference emacs-info "" context))
-         (actions (copy-tree (plist-get
-                              (plist-get llm-test--action-extension-schema :properties)
-                              :actions) t))
-         (_schema (setf (plist-get actions :minItems) 0))
-         (schema (list :type "object" :properties
-                       (list :status '(:type "string"
-                                       :enum ["complete-prerequisite" "recover" "reconsider" "stop"])
-                             :evidence '(:type "string") :actions actions)
-                       :required ["status" "evidence" "actions"]
-                       :additionalProperties :false))
+    (error "Catalog provider does not advertise JSON schema support"))
+  (let* ((ref (or reference (llm-test--planning-reference emacs-info "" "")))
+         (full-context
+          (format "Active native key commands:\n%S\nNative help:\n%s\n\n%s"
+                  (when emacs-info (llm-test--decision-key-actions emacs-info))
+                  (or (plist-get ref :docs) "")
+                  context))
          (prompt
           (llm-make-chat-prompt
-           (format "Native help:\n%s\nActive native bindings:\n%S\n\n%s"
-                   (plist-get reference :docs)
-                   (llm-test--decision-key-actions emacs-info) context)
+           full-context
            :context
-           "Review a free Emacs agent that proposes stopping. You have no execution tools. Use current visible UI and actual recorded actions. Return complete-prerequisite ONLY when the CURRENT pending observed prerequisite's requested work actually completed; cite concrete history/frame evidence. It acknowledges that prerequisite, never an original assertion. Native identity/event prerequisites cannot be bypassed. Return reconsider ONLY when original work is complete and no correction is needed, with empty actions and concrete evidence. An incorrect target, placement or edit requires recover with corrective native action proposals, never reconsider. When a proposed stop is unsupported: the decision model must judge the original assertion again; you do not pass it. A successful visible outcome is not a reason to return stop. Return recover with useful normal user command/key/literal input alternatives when required work remains or the cursor/selection is wrong. Return stop when the proposed failure is supported, a deliberately false original check is correctly false after its operations, or no useful recovery exists. Do not edit text to make a deliberately false check pass. Never change assertions, reinterpret success criteria, evaluate Elisp or suggest eval/load commands. Actions are independent proposals, not execution. Preserve exact input and explicitly required methods. Completed prompts need not remain visible; recorded input/confirmation and the resulting UI can prove completion. Interactive set-variable completes a requested setq/setq-local variable configuration even when its prompt says globally. Do not repeat already completed typing or mode toggles. Copy any needed runtime literal from the CURRENT frame. Use empty actions for complete-prerequisite, reconsider or stop."
-           :response-format schema :temperature 0))
-         response failure finished
-         (request
-          (llm-chat-async
-           provider prompt
-           (lambda (value) (setq response value finished t))
-           (lambda (type message)
-             (setq failure (format "%s: %s" type message) finished t)))))
-    (llm-test--log "[Progress review request]\n%s" context)
-    (let ((deadline (+ (float-time) 45)))
-      (while (and (not finished) (< (float-time) deadline)) (sit-for 0.1)))
-    (unless finished
-      (llm-cancel-request request)
-      (error "Progress review timed out"))
-    (when failure (error "Progress review failed: %s" failure))
-    (unless (stringp response) (error "Progress review returned no text"))
-    (llm-test--log "[Progress review response] %s" response)
-    (let* ((object (json-parse-string response :object-type 'alist :array-type 'list))
-           (status (alist-get 'status object))
-           (evidence (alist-get 'evidence object))
-           (items (alist-get 'actions object)))
-      (unless (and (member status '("complete-prerequisite" "recover" "reconsider" "stop"))
-                   (stringp evidence) (< 0 (length evidence) 3001))
-        (error "Invalid progress review"))
-      (when (and (equal status "complete-prerequisite")
-                 (not (eq (car pending) 'observed)))
-        ;; An out-of-scope positive claim is evidence, never permission.
-        (setq status "reconsider"))
-      (when (and (not (equal status "recover")) items)
-        (error "Completed/stopped reviews cannot propose execution"))
-      (let ((accepted (llm-test--validated-catalog-actions emacs-info reference items)))
-        (when (and (equal status "recover") (not accepted))
-          (error "Recovery review has no valid operations"))
-        (list :status (intern status) :evidence evidence :actions accepted)))))
+           (concat
+            "Extend an Emacs decision agent's action catalog for its current "
+            "goal and frame. Return 1 to 16 independent user operations "
+            "(command, key, buffer-input, minibuffer-input, or wait). "
+            "Context is buffer, minibuffer, or key-prompt. "
+            "Include wait ONLY for an active asynchronous operation. "
+            "Pair prompting commands with separate minibuffer-input and key RET. "
+            "Copy exact runtime values from the CURRENT frame. "
+            "To clear incorrect minibuffer input, propose C-a and C-k before "
+            "typing the replacement. Never change assertions or propose eval, "
+            "file-loading, or shell commands.")
+           :response-format llm-test--action-extension-schema
+           :temperature 0))
+         (_ (llm-test--log "[Catalog extension request]\n%s" full-context))
+         (object (llm-test--chat-json-sync provider prompt "Catalog extension"))
+         (items (alist-get "actions" object nil nil #'string=)))
+    (or (llm-test--validated-catalog-actions emacs-info ref items)
+        (error "Catalog extension contained no valid operations"))))
 
-(defun llm-test--free-action-applicable-p (action frame)
-  "Whether ACTION's declared input context agrees with FRAME."
-  (let ((active (alist-get 'active (alist-get 'minibuffer frame)))
-        (reader (alist-get 'input-request frame))
-        (selection (and (alist-get 'selection-active frame)
-                        (not (alist-get 'active (alist-get 'minibuffer frame)))))
-        (controls (alist-get 'selection-controls frame))
-        (window (seq-find
-                 (lambda (window)
-                   (equal (alist-get 'number window)
-                          (alist-get 'number (alist-get 'selected-window frame))))
-                 (append (alist-get 'windows frame) nil))))
-    (pcase (car action)
-      ('wait (not (or active reader selection
-                      (alist-get 'isearch-active frame))))
+(defun llm-test--review-decision-progress
+    (provider emacs-info context &optional pending-prerequisite reference)
+  "Ask PROVIDER to review a stalled decision route for CONTEXT in EMACS-INFO.
+PENDING-PREREQUISITE constrains whether `complete-prerequisite' is allowed.
+Reuses cached REFERENCE when supplied."
+  (unless (memq 'json-response (llm-capabilities provider))
+    (error "Review provider does not advertise JSON schema support"))
+  (let* ((ref (or reference (llm-test--planning-reference emacs-info "" "")))
+         (action-items (plist-get (plist-get (plist-get llm-test--action-extension-schema
+                                                        :properties) :actions)
+                                  :items))
+         (schema
+          `(:type "object"
+            :properties
+            (:status (:type "string"
+                      :enum ["complete-prerequisite" "reconsider" "recover" "stop"])
+             :evidence (:type "string")
+             :actions (:type "array" :minItems 0 :maxItems 16 :items ,action-items))
+            :required ["status" "evidence" "actions"]
+            :additionalProperties :false))
+         (full-context
+          (format "Active native key commands:\n%S\n\n%s"
+                  (when emacs-info (llm-test--decision-key-actions emacs-info))
+                  context))
+         (prompt
+          (llm-make-chat-prompt
+           full-context
+           :context
+           (concat
+            "Review a decision-driven Emacs test agent using the current frame "
+            "and recorded history. Return one status:\n"
+            "- complete-prerequisite: ONLY when the current pending observed "
+            "prerequisite's original work is complete (actions=[]).\n"
+            "- reconsider: ONLY when original work is complete and no correction "
+            "is needed so the decision model should re-judge the assertion (actions=[]).\n"
+            "- recover: when required work remains or cursor/selection/input needs "
+            "correction; propose normal user actions.\n"
+            "- stop: when a failure or deliberately false assertion is supported "
+            "after its requested operations, or no recovery exists (actions=[]).\n"
+            "Never modify assertions, fabricate passing text for a false check, "
+            "or propose eval/load/shell commands. Completed prompts need not remain "
+            "visible when recorded actions and UI show completion.")
+           :response-format schema
+           :temperature 0))
+         (_ (llm-test--log "[Progress review request]\n%s" full-context))
+         (object (llm-test--chat-json-sync provider prompt "Progress review"))
+         (status (alist-get "status" object nil nil #'string=))
+         (evidence (alist-get "evidence" object nil nil #'string=))
+         (items (alist-get "actions" object nil nil #'string=)))
+    (unless (and (member status '("complete-prerequisite" "reconsider" "recover" "stop"))
+                 (stringp evidence) (< 0 (length evidence) 2001)
+                 (listp items))
+      (error "Invalid progress review response"))
+    (when (and (equal status "complete-prerequisite")
+               (not (eq (car pending-prerequisite) 'observed)))
+      (error "Review cannot bypass a native prerequisite or assertion"))
+    (when (and (member status '("complete-prerequisite" "reconsider" "stop")) items)
+      (error "Non-recover reviews cannot propose actions"))
+    (let ((accepted (when items
+                      (llm-test--validated-catalog-actions emacs-info ref items))))
+      (when (and (equal status "recover") (not accepted))
+        (error "Recovery review has no valid operations"))
+      (list :status (intern status) :evidence evidence :actions accepted))))
+
+(defun llm-test--action-applicable-p (action frame)
+  "Return non-nil when ACTION is applicable in FRAME."
+  (let* ((active (alist-get 'active (alist-get 'minibuffer frame)))
+         (reader (alist-get 'input-request frame))
+         (selection (and (alist-get 'selection-active frame) (not active)))
+         (controls (alist-get 'selection-controls frame))
+         (window (seq-find
+                  (lambda (w)
+                    (equal (alist-get 'number w)
+                           (alist-get 'number (alist-get 'selected-window frame))))
+                  (append (alist-get 'windows frame) nil)))
+         (kind (llm-test--action-kind action))
+         (value (llm-test--action-value action))
+         (context (llm-test--action-context action)))
+    (pcase kind
+      ('wait (not (or active reader selection (alist-get 'isearch-active frame))))
       ('focus-window
        (and (not (or active reader (alist-get 'isearch-active frame)))
-            (not (equal (cadr action)
-                        (alist-get 'number (alist-get 'selected-window frame))))
+            (not (equal value (alist-get 'number (alist-get 'selected-window frame))))
             (seq-some
              (lambda (w)
-               (and (equal (cadr action) (alist-get 'number w))
-                    (equal (nth 5 action) (alist-get 'buffer w))))
+               (and (equal value (alist-get 'number w))
+                    (equal (llm-test--action-buffer action) (alist-get 'buffer w))))
              (append (alist-get 'windows frame) nil))))
       ('minibuffer-input active)
       ('command (and (not (or active reader))
                      (or (not selection)
-                         (member (symbol-name (cadr action))
-                                 (mapcar #'cdr controls)))))
+                         (member (symbol-name value) (mapcar #'cdr controls)))))
       ('buffer-input
        (and (not (or active reader selection))
             (or (not (alist-get 'read-only window))
                 (alist-get 'isearch-active frame))))
-      ('key (and (or (not selection)
-                     (alist-get (intern (cadr action)) controls)
-                     (member (cadr action) '("C-g" "C-h b" "C-h m")))
-                 (pcase (nth 4 action)
+      ('key
+       (and (or (not selection)
+                (alist-get (intern value) controls)
+                (member value '("C-g" "C-h b" "C-h m")))
+            (pcase context
               ("buffer" (not (or active reader)))
               ("minibuffer" active)
               ("key-prompt" reader)
               (_ (not reader))))))))
 
-(defun llm-test--free-action-label (action frame)
-  "Describe ACTION's actual execution semantics in FRAME."
-  (pcase (car action)
-    ('wait "wait/Wait 3 seconds for an ongoing asynchronous operation, then observe again. This does not start, retry or complete any command")
-    ('focus-window
-     (format "focus-window/Select visible window %d showing %S; current selection is %S. This changes focus, not buffer contents"
-             (cadr action) (nth 5 action)
-             (alist-get 'buffer (alist-get 'selected-window frame))))
-    ((or 'buffer-input 'minibuffer-input)
-     (format "%s/Type EXACT literal %S: %s"
-             (car action) (cadr action) (nth 2 action)))
-    ('command
-     (format "command/Run %s interactively, without arguments; respond separately if it opens a prompt"
-             (cadr action)))
-    ('key
-     (format "key/Send %s to %s%s%s"
-             (cadr action) (or (nth 4 action) "the current UI")
-             (if-let* ((binding
-                        (or (nth 5 action)
-                            (alist-get (intern (cadr action))
-                                       (alist-get 'key-bindings frame)))))
-                 (format " (currently %s)" binding) "")
-             (if (and (equal (nth 4 action) "buffer") (not (nth 5 action)))
-                (format "; suggested purpose: %s. Acts at the CURRENT cursor or UI; it does not automatically find that target"
-                         (nth 2 action)) "")))))
+(defun llm-test--action-label (action frame)
+  "Describe ACTION's execution semantics in FRAME for the decision model."
+  (let ((kind (llm-test--action-kind action))
+        (value (llm-test--action-value action))
+        (desc (llm-test--action-description action))
+        (context (llm-test--action-context action)))
+    (pcase kind
+      ('wait
+       "wait/Wait 3 seconds for an ongoing asynchronous operation, then observe again")
+      ('focus-window
+       (format "focus-window/Select visible window %d showing %S (currently %S)"
+               value (llm-test--action-buffer action)
+               (alist-get 'buffer (alist-get 'selected-window frame))))
+      ((or 'buffer-input 'minibuffer-input)
+       (format "%s/Type EXACT literal %S: %s" kind value desc))
+      ('command
+       (format "command/Run %s interactively, without arguments" value))
+      ('key
+       (let ((binding (or (llm-test--action-binding action)
+                          (alist-get (intern value)
+                                     (alist-get 'key-bindings frame)))))
+         (format "key/Send %s to %s%s%s"
+                 value (or context "the current UI")
+                 (if binding (format " (currently %s)" binding) "")
+                 (if (and (equal context "buffer")
+                          (not (llm-test--action-binding action)))
+                     (format "; %s (acts at current cursor)" desc) "")))))))
 
 (defun llm-test--confirmation-action-p (action frame)
-  "Whether ACTION accepts the currently active prompt or selection in FRAME."
-  (and (or (alist-get 'active (alist-get 'minibuffer frame))
-           (alist-get 'selection-active frame))
-       (or (and (eq (car action) 'key) (equal (cadr action) "RET"))
-           (and (eq (car action) 'command)
-                (equal (symbol-name (cadr action))
-                       (or (alist-get 'RET (alist-get 'selection-controls frame))
-                           (alist-get 'RET (alist-get 'key-bindings frame))))))))
+  "Return non-nil when ACTION confirms the active prompt or selection in FRAME."
+  (let ((kind (llm-test--action-kind action))
+        (value (llm-test--action-value action)))
+    (and (or (alist-get 'active (alist-get 'minibuffer frame))
+             (alist-get 'selection-active frame))
+         (or (and (eq kind 'key) (equal value "RET"))
+             (and (eq kind 'command)
+                  (equal (symbol-name value)
+                         (alist-get 'RET (alist-get 'selection-controls frame))))))))
 
-(defun llm-test--free-history-context (history)
-  "Render HISTORY with bounded ordinary snapshots and complete event evidence.
-HISTORY is newest first.  Full snapshots remain in debug logs."
-  (let ((snapshots 0) (characters 0) kept)
+(defun llm-test--history-context (history)
+  "Format HISTORY, bounding older visual snapshots while retaining events."
+  (let ((remaining llm-test--history-snapshot-budget)
+        (kept nil))
     (dolist (entry history)
-      (when (or (not (and (string-prefix-p "Milestone " entry)
-                         (string-match-p
-                          "^Milestone [0-9]+ observed visible state:" entry)))
-                (and (<= (cl-incf snapshots) 8)
-                     (<= (+ characters (length entry))
-                         llm-test-free-history-snapshot-budget)
-                     (progn (cl-incf characters (length entry)) t)))
+      (if (string-prefix-p "Milestone " entry)
+          (when (>= remaining (length entry))
+            (cl-decf remaining (length entry))
+            (push entry kept))
         (push entry kept)))
     (mapconcat #'identity kept "\n")))
 
-(defun llm-test--free-evidence-verdict (supported contradicted)
-  "Derive a verdict from independent SUPPORTED and CONTRADICTED judgments.
-Neither missing evidence nor two conflicting positive judgments is a verdict."
-  (when (and (llm-decision-bool-p supported)
-             (llm-decision-bool-p contradicted))
-    (let ((yes (llm-decision-bool-confidence supported))
-          (no (llm-decision-bool-confidence contradicted))
-          (threshold llm-test-free-evidence-threshold))
-      (cond
-       ((and (>= yes threshold) (<= no (- 1 threshold)))
-        (make-llm-decision-choice :choice 'verify :confidence yes))
-       ((and (>= no threshold) (<= yes (- 1 threshold)))
-        (make-llm-decision-choice :choice 'fail :confidence no))))))
+(defun llm-test--evidence-verdict (supported contradicted)
+  "Map Boolean SUPPORTED and CONTRADICTED answers to a choice verdict."
+  (let ((sup (and (llm-decision-bool-p supported)
+                  (llm-decision-bool-confidence supported)))
+        (con (and (llm-decision-bool-p contradicted)
+                  (llm-decision-bool-confidence contradicted))))
+    (cond
+     ((and sup con (>= sup llm-test--evidence-threshold)
+           (< con llm-test--evidence-threshold))
+      (make-llm-decision-choice :choice 'verify :confidence sup))
+     ((and sup con (>= con llm-test--evidence-threshold)
+           (< sup llm-test--evidence-threshold))
+      (make-llm-decision-choice :choice 'fail :confidence con))
+     (t (make-llm-decision-choice :choice 'continue :confidence 1.0)))))
 
-(defun llm-test--free-action-appropriate-p (provider action frame context)
-  "Independently check ACTION against FRAME and original CONTEXT with PROVIDER."
-  (let* ((selected (alist-get 'selected-window frame))
-         (window (seq-find
-                  (lambda (w) (equal (alist-get 'number w)
-                                     (alist-get 'number selected)))
-                  (append (alist-get 'windows frame) nil)))
-         (answer
-          (alist-get
-           'appropriate
-           (llm-decide
-            provider
-            (list (make-llm-question-bool
-                   :name 'appropriate
-                   :instructions
-                   (format "Would this ONE proposed action advance the CURRENT original work, or useful exploration/recovery, given its ACTUAL native effect and target? Proposed action: %s. CURRENT selected UI: %S; cursor row: %S; CURRENT prompt: %S. Check the action itself, not whether the entire goal or assertion is complete. A row-dependent edit must affect the requested item NOW; a suggested purpose does not automatically navigate there. A reply must belong to the actual current field. Navigation/help that establishes missing evidence is useful. Reject incorrect targets, wrong input fields, repeated completed typing/toggles and waits without pending work. A proposal is not execution."
-                           (llm-test--free-action-label action frame) selected
-                           (alist-get 'point-line-text window)
-                           (alist-get 'minibuffer frame))
-                   :true-description "This action is appropriate now."
-                   :false-description "Do not execute it in the current UI state."))
-            context))))
-    (and (llm-decision-bool-p answer)
-         (>= (llm-decision-bool-confidence answer)
-             llm-test-free-evidence-threshold))))
-
-(defun llm-test--free-action-catalog (emacs-info stage pool frame)
-  "Combine STAGE suggestions, POOL inputs and FRAME bindings in EMACS-INFO."
+(defun llm-test--action-catalog (emacs-info stage pool frame)
+  "Combine STAGE suggestions, POOL actions, and FRAME bindings in EMACS-INFO."
   (let* ((reader (alist-get 'input-request frame))
          (context (cond (reader "key-prompt")
                         ((alist-get 'active (alist-get 'minibuffer frame))
                          "minibuffer")
                         (t "buffer")))
          (actions
-          (append (plist-get stage :actions) pool
-                  (cl-loop for w in (append (alist-get 'windows frame) nil)
-                           collect (list 'focus-window (alist-get 'number w)
-                                         "Select this visible window" nil
-                                         "window" (alist-get 'buffer w)))
-                  (cl-loop for requirement in (plist-get stage :requirements)
-                           when (memq (car requirement) '(command mode-enabled))
-                           collect (list 'command (intern (cadr requirement))
-                                         "Suggested native operation"
-                                         nil "buffer"))
-                  (cl-loop for requirement in (plist-get stage :requirements)
-                           when (memq (car requirement)
-                                      '(buffer-input minibuffer-input))
-                           collect (list (car requirement) (cadr requirement)
-                                         "Suggested literal input" nil
-                                         (if (eq (car requirement) 'buffer-input)
-                                             "buffer" "minibuffer"))))))
+          (append
+           (plist-get stage :actions)
+           pool
+           (cl-loop for w in (append (alist-get 'windows frame) nil)
+                    collect (make-llm-test--action
+                             :kind 'focus-window
+                             :value (alist-get 'number w)
+                             :description "Select this visible window"
+                             :context "window"
+                             :buffer (alist-get 'buffer w)))
+           (cl-loop for req in (plist-get stage :requirements)
+                    when (eq (car req) 'command)
+                    collect (make-llm-test--action
+                             :kind 'command
+                             :value (intern (cadr req))
+                             :description "Requested native command"
+                             :context "buffer")))))
     (unless reader
       (dolist (binding (llm-test--decision-key-actions emacs-info))
         (when (and (llm-test--user-command-p (cdr binding))
-                   ;; Avoid splitting probability across an identical command
-                   ;; and its native key alias.  Explicit planned keys remain.
+                   ;; Avoid splitting probability across a command and its key alias.
                    (not (seq-some
                          (lambda (a)
-                           (and (eq (car a) 'command)
-                                (equal (symbol-name (cadr a)) (cdr binding))))
+                           (and (eq (llm-test--action-kind a) 'command)
+                                (equal (symbol-name (llm-test--action-value a))
+                                       (cdr binding))))
                          actions)))
           (setq actions
                 (append actions
-                        (list (list 'key (car binding)
-                                    (format "Native %s (%s)"
-                                            (cdr binding) (car binding))
-                                    nil context (intern (cdr binding)))))))))
+                        (list (make-llm-test--action
+                               :kind 'key
+                               :value (car binding)
+                               :description (format "Native %s (%s)"
+                                                    (cdr binding) (car binding))
+                               :context context
+                               :binding (intern (cdr binding)))))))))
     (let (seen result)
       (dolist (action actions)
-        (when (and (llm-test--free-action-applicable-p action frame)
-                   (not (member (list (car action) (cadr action)
-                                      (nth 4 action)) seen)))
-          (push (list (car action) (cadr action) (nth 4 action)) seen)
-          (push action result)))
+        (let ((key (list (llm-test--action-kind action)
+                         (llm-test--action-value action)
+                         (llm-test--action-context action))))
+          (when (and (llm-test--action-applicable-p action frame)
+                     (not (member key seen)))
+            (push key seen)
+            (push action result))))
       (nreverse result))))
 
-(defun llm-test--free-observation (frame)
-  "Retain compact visible FRAME evidence for later intermediate assertions."
+(defun llm-test--compact-observation (frame)
+  "Retain compact visible FRAME evidence for intermediate assertions."
   (list (cons 'selected-window (alist-get 'selected-window frame))
         (cons 'windows
               (mapcar
@@ -3282,9 +2392,10 @@ Neither missing evidence nor two conflicting positive judgments is a verdict."
                  (seq-filter
                   (lambda (entry)
                     (memq (car entry)
-                          '(number buffer mode header-line read-only point point-line point-column
-                            point-line-text visible-start visible-end point-min
-                            point-max display-transformed highlights lines)))
+                          '(number buffer mode header-line read-only point
+                            point-line point-column point-line-text
+                            visible-start visible-end point-min point-max
+                            display-transformed highlights lines)))
                   window))
                (append (alist-get 'windows frame) nil)))
         (cons 'isearch-active (alist-get 'isearch-active frame))
@@ -3293,531 +2404,513 @@ Neither missing evidence nor two conflicting positive judgments is a verdict."
         (cons 'minibuffer (alist-get 'minibuffer frame))
         (cons 'input-request (alist-get 'input-request frame))))
 
-(defun llm-test--free-operation-ledger (suggestions executed)
-  "Annotate SUGGESTIONS with actual occurrence counts in EXECUTED actions."
+(defun llm-test--operation-ledger (suggestions executed)
+  "Format SUGGESTIONS with their actual execution counts in EXECUTED."
   (mapconcat
    (lambda (action)
-     (format "%S -- executed %d times"
-             action
-             (cl-count (seq-take action 2) executed :test #'equal)))
-   (seq-remove (lambda (a) (memq (car a) '(verify progress))) suggestions) "\n"))
+     (format "(%s %S %S) -- executed %d times"
+             (llm-test--action-kind action)
+             (llm-test--action-value action)
+             (llm-test--action-description action)
+             (cl-count (llm-test--action-id action) executed :test #'equal)))
+   (seq-remove (lambda (a) (eq (llm-test--action-kind a) 'verify)) suggestions)
+   "\n"))
 
-(defun llm-test--free-suggestion-matches-p (suggestion action)
-  "Whether ACTION implements SUGGESTION for advisory progress tracking."
-  (or (equal (seq-take suggestion 2) (seq-take action 2))
-      (and (eq (car suggestion) 'command) (eq (car action) 'key)
-           (eq (cadr suggestion) (nth 5 action)))
-      (and (eq (car suggestion) 'request-input)
-           (memq (car action) '(buffer-input minibuffer-input))
-           (equal (nth 4 suggestion) (nth 4 action)))))
-
-(defun llm-test--prerequisite-evidence-p
-    (requirement frame action &optional input-seen)
-  "Match REQUIREMENT against FRAME or the newly executed ACTION.
-INPUT-SEEN records typing during this prerequisite phase.  Use only exported
-UI facts and actual operation events, never model-generated predicates.
-Command scheduling is invocation evidence, not outcome evidence."
-  (let* ((kind (car requirement)) (value (cadr requirement))
-         (selected (alist-get 'selected-window frame))
-         (window (seq-find
-                  (lambda (w) (equal (alist-get 'number w)
-                                     (alist-get 'number selected)))
-                  (append (alist-get 'windows frame) nil))))
+(defun llm-test--prerequisite-evidence-p (requirement frame action)
+  "Return non-nil when native REQUIREMENT is satisfied by FRAME or ACTION."
+  (let ((kind (car requirement))
+        (value (cadr requirement)))
     (pcase kind
-      ((or 'selected-buffer 'selected-buffer-prefix 'selected-buffer-suffix)
-       (and (not (alist-get 'active (alist-get 'minibuffer frame)))
-            (let ((name (alist-get 'buffer selected)))
-              (and (stringp name)
-                   (pcase kind
-                     ('selected-buffer (equal value name))
-                     ('selected-buffer-prefix (string-prefix-p value name))
-                     ('selected-buffer-suffix (string-suffix-p value name)))))))
-      ('mode-enabled
-       (and window
-            (or (equal value (alist-get 'mode window))
-                (member value (append (alist-get 'minor-modes window) nil)))))
       ('command
-       (or (seq-some (lambda (event)
-                       (equal value (alist-get 'command event)))
+       (or (seq-some (lambda (event) (equal value (alist-get 'command event)))
                      (alist-get 'command-events frame))
            (and action
-                (equal value (if (eq (car action) 'command)
-                                 (symbol-name (cadr action))
-                               (when (and (eq (car action) 'key) (nth 5 action))
-                                 (symbol-name (nth 5 action))))))))
-      ('key (and (eq kind (car action)) (equal value (cadr action))))
-      ((or 'buffer-input 'minibuffer-input)
-       (or (and (eq kind (car action)) (equal value (cadr action)))
-           (and input-seen
-                (if (eq kind 'minibuffer-input)
-                    (let ((input (alist-get 'input (alist-get 'minibuffer frame))))
-                      (and (stringp input)
-                           (string-match-p (regexp-quote value) input)))
-                  (and window (not (alist-get 'display-transformed window))
-                       (string-match-p
-                        (regexp-quote value)
-                        (mapconcat #'identity
-                                   (append (alist-get 'lines window) nil) ""))))))))))
+                (equal value
+                       (pcase (llm-test--action-kind action)
+                         ('command (symbol-name (llm-test--action-value action)))
+                         ('key (when-let* ((b (llm-test--action-binding action)))
+                                 (symbol-name b))))))))
+      ('key
+       (and action
+            (eq (llm-test--action-kind action) 'key)
+            (equal value (llm-test--action-value action)))))))
 
-(defun llm-test--free-action-with-binding (action frame)
-  "Attach the actual native command to key ACTION using FRAME evidence."
-  (if (and (eq (car action) 'key) (not (nth 5 action)))
-      (let ((binding (alist-get (intern (cadr action))
+(defun llm-test--action-with-binding (action frame)
+  "Return ACTION with its live native binding attached from FRAME if absent."
+  (if (and (eq (llm-test--action-kind action) 'key)
+           (not (llm-test--action-binding action)))
+      (let ((binding (alist-get (intern (llm-test--action-value action))
                                 (alist-get 'key-bindings frame))))
         (if (and (stringp binding) (llm-test--user-command-p binding))
-            (append action (list (intern binding))) action))
+            (let ((copy (copy-llm-test--action action)))
+              (setf (llm-test--action-binding copy) (intern binding))
+              copy)
+          action))
     action))
 
-(defun llm-test--run-free-decision-test
-    (provider emacs-info setup test plan)
-  "Let PROVIDER pursue PLAN goals freely through EMACS-INFO.
-SETUP and TEST supply the original specification.  Request missing choices
-from chat without exposing execution tools."
+(defun llm-test--confirmation-approved-p (answers frame)
+  "Return non-nil when confirmation in ANSWERS approves accepting FRAME."
+  (let ((conf-answer (alist-get 'confirmation answers)))
+    (and (llm-decision-bool-p conf-answer)
+         (let ((mb (alist-get 'minibuffer frame))
+               (conf (llm-decision-bool-confidence conf-answer)))
+           (if (and (alist-get 'active mb)
+                    (not (alist-get 'selection-active frame))
+                    (> (or (alist-get 'input-length mb) 0) 0))
+               (> conf 0.5)
+             (>= conf llm-test--evidence-threshold))))))
+
+(defun llm-test--defer-confirmation
+    (provider frame catalog choices context confirmation)
+  "Re-query PROVIDER excluding confirmation actions from CHOICES in FRAME.
+CATALOG maps choice symbols to actions; CONTEXT and CONFIRMATION are logged."
+  (let* ((controls (alist-get 'selection-controls frame))
+         (alternatives
+          (seq-remove
+           (lambda (entry)
+             (and (string-prefix-p "a" (symbol-name (car entry)))
+                  (let ((a (nth (string-to-number (substring (symbol-name (car entry)) 1))
+                                catalog)))
+                    (or (llm-test--confirmation-action-p a frame)
+                        (and (alist-get 'selection-active frame)
+                             (not
+                              (or (eq (llm-test--action-kind a) 'focus-window)
+                                  (and (eq (llm-test--action-kind a) 'key)
+                                       (alist-get (intern (llm-test--action-value a))
+                                                  controls))
+                                  (and (eq (llm-test--action-kind a) 'command)
+                                       (member (symbol-name (llm-test--action-value a))
+                                               (mapcar #'cdr controls))))))))))
+           choices))
+         (retry (alist-get
+                 'action
+                 (llm-decide
+                  provider
+                  (list (make-llm-question-choice
+                         :name 'action :choices alternatives
+                         :instructions
+                         "The current UI is not ready to confirm. Adjust the input/selection with its active controls, or cancel/recover."))
+                  context)))
+         (choice (and (llm-decision-choice-p retry)
+                      (llm-decision-choice-choice retry)))
+         (confidence (and (llm-decision-choice-p retry)
+                          (llm-decision-choice-confidence retry))))
+    (llm-test--log "[Confirmation deferred] %S; alternatives %S"
+                   confirmation alternatives)
+    (if (assq choice alternatives)
+        (cons choice confidence)
+      (cons 'stuck nil))))
+
+(defun llm-test--decision-questions
+    (frame stage setup test check assertion-source pending-requirement
+           verdict-choices catalog choices)
+  "Build the `llm-decide' question list for one decision step.
+FRAME, STAGE, SETUP, TEST, CHECK, ASSERTION-SOURCE, PENDING-REQUIREMENT,
+VERDICT-CHOICES, CATALOG, and CHOICES describe the current step."
+  (append
+   (when (or (alist-get 'active (alist-get 'minibuffer frame))
+             (alist-get 'selection-active frame))
+     (list (make-llm-question-bool
+            :name 'confirmation
+            :instructions
+            (if (alist-get 'active (alist-get 'minibuffer frame))
+                (let* ((mb (alist-get 'minibuffer frame))
+                       (input (alist-get 'input mb))
+                       (purposes
+                        (mapcar #'llm-test--action-description
+                                (seq-filter
+                                 (lambda (a)
+                                   (and (eq (llm-test--action-kind a) 'minibuffer-input)
+                                        (equal (llm-test--action-value a) input)))
+                                 catalog))))
+                  (format "Is the reply %S appropriate for the CURRENT prompt %S (cursor at %S)? Suggested purposes: %S. Judge this prompt only."
+                          input (alist-get 'prompt mb)
+                          (alist-get 'point-index mb) purposes))
+              (format "Is the current visible selection/placement ready to confirm for goal: %s? Judge this selection only."
+                      (plist-get stage :goal)))
+            :true-description "Current input or selection is appropriate to accept."
+            :false-description "Adjust the input or selection before accepting.")))
+   (when (and verdict-choices (not pending-requirement))
+     (list
+      (make-llm-question-bool
+       :name 'work
+       :instructions
+       (concat
+        (llm-test--original-work-scope setup test check) "\n\n"
+        "Have all originally requested operations leading up to the CURRENT assertion completed with actual action/UI evidence? Earlier transient checks do not wait for later operations. Equivalent native actions are allowed unless a specific method was named.")
+       :true-description "All requested operations for this assertion have completed."
+       :false-description "Requested work is still incomplete.")
+      (make-llm-question-bool
+       :name 'supported
+       :instructions
+       (format "Does direct visible UI evidence support this assertion: %s? (Original source: %s). Use the current frame for final postconditions, or the recorded frame for a cited earlier transient state. Missing evidence is not support."
+               (llm-test--action-value check) assertion-source)
+       :true-description "Direct visible evidence supports the assertion."
+       :false-description "The assertion is false or its evidence is missing.")
+      (make-llm-question-bool
+       :name 'contradicted
+       :instructions
+       (format "Does direct visible UI evidence CONTRADICT this assertion: %s? (Original source: %s). Unfinished work or absent evidence is not a contradiction."
+               (llm-test--action-value check) assertion-source)
+       :true-description "Direct visible evidence contradicts the assertion."
+       :false-description "No direct visible contradiction.")))
+   (when (and verdict-choices (eq (car pending-requirement) 'observed))
+     (list (make-llm-question-choice
+            :name 'verdict
+            :choices verdict-choices
+            :instructions
+            "Judge ONLY whether the CURRENT pending work-only goal has completed using actual actions, command events, and current or recorded frames. Completed prompts need not remain visible.")))
+   (list (make-llm-question-choice
+          :name 'action
+          :choices choices
+          :instructions
+          "If the current assertion or goal is not ready to complete, choose the best next user action. Prefer the current frame over descriptions. Verify cursor target before context-sensitive commands, avoid repeating completed edits/toggles, and use extend only when a needed runtime value or operation is absent from the catalog."))))
+
+(defun llm-test--run-decision-test (provider emacs-info setup test plan)
+  "Run PLAN with decision PROVIDER against EMACS-INFO for SETUP and TEST."
   (let* ((stages (plist-get plan :stages))
+         (reference (plist-get plan :reference))
          (suggestions (cl-loop for stage in stages
                                append (plist-get stage :actions)))
-         (pool (seq-remove (lambda (a) (memq (car a) '(verify progress))) suggestions))
+         (pool (seq-remove (lambda (a) (eq (llm-test--action-kind a) 'verify))
+                           suggestions))
          (stage-index 0) (check-index 0) (step 0) (extensions 0) (reviews 0)
-         (completed-suggestions nil) (requirement-index 0)
-         (last-action nil) (input-seen nil) (command-sequence 0)
+         (completed-requirements nil)
+         (invoked-commands nil) (invoked-keys nil)
+         (last-action nil) (command-sequence 0)
          (history nil) (executed nil) (seen nil) (last-observation nil)
          (last-state nil) (result nil) (last-input-state nil)
-         (work-proof nil) (actions-since-progress 0) (declined-actions 0)
+         (work-proof nil) (actions-since-progress 0)
          (print-escape-newlines t))
     (llm-test--eval-in-emacs
      emacs-info
      (format "(setq llm-test--observed-keys '%S llm-test--observed-modes '%S
-                     llm-test--record-command-events t
-                     llm-test--command-sequence 0 llm-test--command-events nil)"
-             (delete-dups (cl-loop for a in suggestions when (eq (car a) 'key)
-                                   collect (cadr a)))
+                    llm-test--record-command-events t
+                    llm-test--command-sequence 0 llm-test--command-events nil)"
+             (delete-dups (cl-loop for a in suggestions
+                                   when (eq (llm-test--action-kind a) 'key)
+                                   collect (llm-test--action-value a)))
              (delete-dups
-              (append (llm-test--decision-named-commands (concat setup "\n" test))
+              (append (plist-get reference :modes)
                       (cl-loop for a in suggestions
-                               when (and (eq (car a) 'command)
-                                         (string-suffix-p "-mode"
-                                                          (symbol-name (cadr a))))
-                               collect (cadr a))))))
+                               when (and (eq (llm-test--action-kind a) 'command)
+                                         (string-suffix-p
+                                          "-mode"
+                                          (symbol-name (llm-test--action-value a))))
+                               collect (llm-test--action-value a))))))
     (while (and (not result) (< step llm-test-decision-max-actions))
-      (cl-incf step)
       (let* ((state (llm-test--decision-frame emacs-info))
              (frame (json-parse-string state :object-type 'alist
                                        :false-object nil :null-object nil))
              (events (seq-filter
                       (lambda (event) (> (alist-get 'sequence event) command-sequence))
-                      (append (alist-get 'command-events frame) nil)))
-             (_events
-              (progn
-                (dolist (event events)
-                  (push (format "Native command invoked: %s"
-                                (alist-get 'command event)) history)
-                  (setq command-sequence
-                        (max command-sequence (alist-get 'sequence event))))
-                (setf (alist-get 'command-events frame) events)))
-             (stage (nth stage-index stages))
-             (checks (seq-filter (lambda (a) (eq (car a) 'verify))
-                                 (plist-get stage :actions)))
-             (check (nth check-index checks))
-             (assertion-source
-              (mapconcat
-               (lambda (id)
-                 (or (cdr (assoc id (llm-test--spec-source-lines setup test))) ""))
-               (nth 5 check) "\n"))
-             (mandatory
-              (seq-filter (lambda (r)
-                            (and (llm-test--mandatory-operation-p r setup test)
-                                 (llm-test--operation-before-check-p r check)))
-                          (plist-get stage :requirements)))
-             (advice (append
-                      (seq-difference (plist-get stage :requirements) mandatory #'equal)
-                      (seq-filter (lambda (a) (eq (car a) 'progress))
-                                  (plist-get stage :actions))))
-             (requirements
-              (append mandatory
-                      (when (null checks)
-                        (list (list 'observed
-                                    (format "Perform the original requested work for goal: %s"
-                                            (plist-get stage :goal)))))))
-             (_progress
-              (while (and (< requirement-index (length requirements))
-                          (llm-test--prerequisite-evidence-p
-                           (nth requirement-index requirements) frame last-action input-seen))
-                (let ((requirement (nth requirement-index requirements)))
-                  (push (format "Prerequisite %d complete from UI/event evidence: %S"
-                                (1+ requirement-index) requirement) history)
-                  (llm-test--log "[Prerequisite complete] %S" requirement)
-                  (unless (memq (car requirement) '(selected-buffer selected-buffer-prefix
-                                                         selected-buffer-suffix mode-enabled))
-                    (setq last-action nil))
-                  (when (eq (car requirement) 'command)
-                    (let ((event (seq-find
-                                  (lambda (event)
-                                    (equal (cadr requirement)
-                                           (alist-get 'command event))) events)))
-                      (when event
-                        (setq events
-                              (seq-filter
-                               (lambda (later)
-                                 (> (alist-get 'sequence later)
-                                    (alist-get 'sequence event))) events)))
-                      (setf (alist-get 'command-events frame) events))))
-                (cl-incf requirement-index)
-                (setq actions-since-progress 0 declined-actions 0)
-                (setq input-seen nil)))
-             (pending-requirement (nth requirement-index requirements))
-             (advance (and (not pending-requirement) (null checks)))
-             (verdict-choices
-              (cond
-               ((eq (car pending-requirement) 'observed)
-                `((complete . ,(format "Complete: this requested work was performed: %s"
-                                       (cadr pending-requirement)))
-                  (continue . "Continue: this required work or its evidence is still missing")))
-               (pending-requirement nil)
-               (t `((verify . ,(format "Verify/%s" (cadr check)))
-                    (fail . ,(format "Fail/Observed contradiction: %s" (cadr check)))
-                    (continue . "Continue: assertion evidence is still missing")))))
-             (suggested (seq-remove (lambda (a) (memq (car a) '(verify progress)))
-                                    (plist-get stage :actions)))
-             (next-suggestion-index
-              (cl-loop for i from 0 below (length suggested)
-                       unless (memq i completed-suggestions) return i))
-             (next-suggestion (and next-suggestion-index
-                                   (nth next-suggestion-index suggested)))
-             (observation (llm-test--free-observation frame))
-             (input-state (list (alist-get 'minibuffer frame)
-                                (alist-get 'selection-active frame)
-                                (mapcar (lambda (w) (alist-get 'header-line w))
-                                        (append (alist-get 'windows frame) nil))))
-             (catalog (llm-test--free-action-catalog
-                       emacs-info stage pool frame))
-             (catalog
-              (seq-remove
-               (lambda (a) (and (not (eq (car a) 'wait))
-                                (>= (cl-count (list stage-index observation
-                                                   (seq-take a 2))
-                                             seen :test #'equal) 2))) catalog))
-             (choices
-              (append
-               (cl-loop for a in catalog for i from 0
-                        collect (cons (intern (format "a%d" i))
-                                      (llm-test--free-action-label a frame)))
-               (when next-suggestion
-                 '((skip . "Skip the NEXT route suggestion because its precise purpose is already satisfied or its reply prompt is absent; only guidance advances; original assertions and explicit operations remain mandatory")))
-               (when (< extensions llm-test-decision-max-extensions)
-                 '((extend . "Request new actions or EXACT literal input from chat: the needed visible value is not present among the input choices, or an operation is missing")))
-               '((stuck . "Stop: no useful operation remains and the goal cannot be judged")))))
-        (if advance
-            (progn
-              (push (format "Prerequisite goal complete: %s" (plist-get stage :goal)) history)
-              (cl-incf stage-index)
-              (setq check-index 0 completed-suggestions nil requirement-index 0
-                    input-seen nil last-action nil actions-since-progress 0
-                    declined-actions 0)
-              (when (= stage-index (length stages))
-                (setq result
-                      (make-llm-test-result
-                       :passed-p t
-                       :reason (format "All goals verified freely\n%s"
-                                       (mapconcat #'identity (reverse history) "\n"))))))
-          (unless (equal observation last-observation)
-            (push (format "Milestone %d observed visible state: %S"
-                          (1+ stage-index) observation) history))
-          (unless (equal input-state last-input-state)
-            (push (format "UI input/status transition: %S" input-state) history))
-          (setq last-input-state input-state)
-          (setq last-observation observation last-state state last-action nil)
-          (let* ((context
-                  (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations with ACTUAL execution counts (alternatives, not a fixed script):\n%s\nPast EXECUTED actions, judgments and observations:\n%s\nCURRENT goal %d/%d: %s\nExplicit operations and work-only goal evidence: %S\nPlanner advice (revisable, never a completion checklist): %S\nCompleted prerequisites: %d/%d\nCURRENT pending prerequisite: %S\nCURRENT assertion%s: %s\nAuthoritative original source for this assertion:\n%s\nNEXT SUGGESTED operation (guidance, not a restriction): %S\nCURRENT frame:\n%s"
-                          llm-test--decision-observation-guide setup test
-                          (plist-get plan :instructions)
-                          (llm-test--free-operation-ledger
-                           suggestions executed)
-                          (llm-test--free-history-context history)
-                          (1+ stage-index) (length stages) (plist-get stage :goal)
-                          requirements advice requirement-index (length requirements) pending-requirement
-                          (if pending-requirement " (LOCKED until prerequisites complete)" "")
-                          (cadr check) assertion-source next-suggestion state))
-                 (answers
-                  (llm-decide
-                   provider
-                   (append
-                    (when (or (alist-get 'active (alist-get 'minibuffer frame))
-                              (alist-get 'selection-active frame))
-                      (list (make-llm-question-bool
-                             :name 'confirmation
-                             :instructions
-                             (if (alist-get 'active (alist-get 'minibuffer frame))
-                                 (format "Is the reply %S appropriate for the CURRENT prompt %S? Current input cursor offset: %S. Suggested purposes of this exact literal are %S; these are advice, and must match the actual prompt. Judge this prompt only, not a later field or the entire operation. Later work need not be complete."
-                                         (alist-get 'input (alist-get 'minibuffer frame))
-                                         (alist-get 'prompt (alist-get 'minibuffer frame))
-                                         (alist-get 'point-index (alist-get 'minibuffer frame))
-                                         (mapcar (lambda (a) (nth 2 a))
-                                                 (seq-filter
-                                                  (lambda (a)
-                                                    (and (eq (car a) 'minibuffer-input)
-                                                         (equal (cadr a)
-                                                                (alist-get 'input
-                                                                           (alist-get 'minibuffer frame)))))
-                                                  catalog)))
-                               (format "Is the CURRENT visible selection or placement appropriate for this requested goal: %s? Check its target, location and level before accepting. Acceptance can open a LATER title or data prompt: do not require that future input now. Judge this selection only; a suggested confirmation is not evidence that its preview is correct."
-                                       (plist-get stage :goal)))
-                             :true-description "The current preview/input is appropriate; it may be accepted."
-                             :false-description "Adjust the current UI selection or input before accepting.")))
-                    (when (and verdict-choices (not pending-requirement))
-                      (list
-                       (make-llm-question-bool
-                        :name 'work
-                        :instructions
-                        (concat
-                         (llm-test--original-work-scope setup test check) "\n\n"
-                         "Have the ORIGINAL requested operations leading to the CURRENT assertion actually completed? Its cited original source defines the stopping point: later operations are not required before an earlier transient check. When no source metadata exists, use the current goal.  Identify the work from original setup/test, not guessed requirements or assertion truth. Use actual action events and observed effects. For a deliberately false assertion the requested transition must still happen before judging it. Initial text already satisfying an assertion does not prove its requested edit happened. Supplied startup facts require no repeated work. A goal that only checks prior work may use the recorded earlier evidence. Ignore incidental route choices and incorrect planner channels; equivalent native actions are allowed unless the original names a specific method. Setting a variable via interactive commands such as set-variable (or make-local-variable) completes a requested setq or setq-local configuration even when the prompt says globally.")
-                        :true-description
-                        "Every originally requested operation for this goal has completed with actual evidence."
-                        :false-description
-                        "An original operation is still missing; continue acting even if its assertion currently appears true.")))
-                    (when (and verdict-choices (not pending-requirement))
-                      (list
-                       (make-llm-question-bool
-                        :name 'supported
-                        :instructions
-                        (format "Is this assertion supported by direct visible evidence: %s? Its authoritative source is: %s. Judge this fact only, not action readiness, the entire goal or future goals. Use the CURRENT frame for final postconditions after their operations; old prompts or previews in history do not describe the current UI. Use the appropriate recorded phase for a cited earlier transient check. Missing evidence is not support."
-                                (cadr check) assertion-source)
-                        :true-description "Direct UI evidence supports the original assertion."
-                        :false-description "The assertion is false or its evidence is missing.")
-                       (make-llm-question-bool
-                        :name 'contradicted
-                        :instructions
-                        (format "Does direct visible evidence CONTRADICT this assertion: %s? Its authoritative source is: %s. Judge this fact only, not missing operations, the entire goal or future goals. An absent observation or unfinished operation is not a contradiction. Old prompts/previews do not describe the current UI. Respect the assertion's original temporal phase."
-                                (cadr check) assertion-source)
-                        :true-description "Direct UI evidence contradicts the assertion."
-                        :false-description "There is no direct visible contradiction.")))
-                    (when verdict-choices
-                      (list (make-llm-question-choice
-                             :name 'verdict
-                             :choices verdict-choices
-                             :instructions
-                             (if pending-requirement
-                                 "Judge ONLY the CURRENT pending prerequisite using actual actions, native invocation events, and current or recorded frames. Complete means its original requested work has happened; it does not pass or fail a test assertion. Previously visible prompts and input need not remain visible after completion. A reply can be complete after its prompt closes: use the recorded typing, confirmation, and resulting UI as evidence. Interactive variable-setting commands such as set-variable complete a requested setq or setq-local variable configuration even when the prompt says globally. Do not judge the locked or absent assertion. Continue only when that prerequisite work or its evidence is still missing."
-                             "Judge ONLY the CURRENT assertion and CURRENT goal using the ACTUAL execution ledger and current or recorded observations. The ORIGINAL assertion and its temporal scope are authoritative over a planner paraphrase. For an original check of an earlier transient phase, use its recorded frame at that point even if the UI subsequently changed. Final postconditions use the current frame AFTER their operations, never the initial or intermediate state. Do not repeat an operation to recreate a past check and never use a pre-edit frame to pass a post-edit assertion. A visibly true goal is not complete when its explicitly requested runtime operations are missing. Already-provided startup facts are preconditions, not extra work to repeat or rediscover. Later goals do not need to be completed before this intermediate assertion; do not perform later-goal operations while checking it. Verify only when requested operations have completed and evidence supports it. Fail only for an observed contradiction AFTER the intended required actions have actually completed. Selecting the wrong navigation target is an unfinished operation, not a completed selection of the requested target: Continue and recover. A missing positive outcome while permitted work or recovery remains is Continue. Preserve deliberately false assertions after their correct operations; do not edit text to force them true. Suggested operations may be replaced by equivalent user actions, but every explicitly requested operation must happen. Never change a false assertion to make it pass. When a pending observed prerequisite is shown, judge ONLY that positive prerequisite outcome; complete acknowledges it, not the original assertion."))))
-                    (list (make-llm-question-choice
-                           :name 'action :choices choices
-                           :instructions
-                           "If the CURRENT assertion is not yet ready to judge, choose any useful user operation toward the CURRENT goal. Use the NEXT SUGGESTED operation ONLY when its actual binding, effect and current target agree with the observed UI. Descriptions are guesses, not proof of preconditions. Discard advice that claims buffer-cursor movement controls a different active UI selection. Before confirming a placement, selection or edit, inspect the actual preview/target and choose the active controls that change it. You may choose any alternative for exploration or recovery. Suggestions and planner advice are revisable; only original operations and assertions constrain completion. Discard incorrect input channels and intermediate-state guesses when the actual UI differs. Navigate, recover, inspect help or substitute native actions when needed. Before opening a command prompt, complete the specified positioning and setup. Preserve explicit ordering and requested key actions. Do not repeat completed typing or mode toggles. Use history and the observed cursor to avoid overshooting. Before a row-, heading-, or selection-dependent command, compare point-line-text with the requested target. Navigate when the cursor is on another item; do not activate the wrong row. A key may have different effects in different modes. Input choices type their EXACT quoted text; their descriptions do not substitute observed values into them. If the needed visible value differs from every input literal, request expansion. Do not type descriptive placeholders. Request expansion only when necessary input or operations are missing. When an explicit command/key or original work-only goal is pending, complete it first; the original assertion is locked. Other planner advice is not a prerequisite. Complete it through real actions, not by skipping route guidance.")))
-                   context))
-                 (verdict
-                  (if (and (not pending-requirement)
-                           (assq 'supported answers) (assq 'contradicted answers))
-                      (llm-test--free-evidence-verdict
-                       (alist-get 'supported answers) (alist-get 'contradicted answers))
-                    (alist-get 'verdict answers)))
-                 (work (alist-get 'work answers))
-                 (work-ready
-                  (or pending-requirement
-                      (equal work-proof (list stage-index (llm-test--original-work-scope setup test check) observation))
-                      (and (llm-decision-bool-p work)
-                           (> (llm-decision-bool-confidence work) 0.5))))
-                 (answer
-                  (if (and work-ready (llm-decision-choice-p verdict)
-                           (assq (llm-decision-choice-choice verdict) verdict-choices)
-                           (memq (llm-decision-choice-choice verdict) '(complete verify fail))
-                           (>= (llm-decision-choice-confidence verdict)
-                               llm-test-decision-min-confidence))
-                      verdict (alist-get 'action answers)))
-                 (choice (and (llm-decision-choice-p answer)
-                              (llm-decision-choice-choice answer)))
-                 (confidence (and (llm-decision-choice-p answer)
-                                  (llm-decision-choice-confidence answer)))
-                 (minimum (if (assq choice choices)
-                              llm-test-free-action-min-confidence
-                            llm-test-decision-min-confidence)))
-            (llm-test--log "[Free decision context %d]\n%s" step context)
-            (llm-test--log "[Free decision choices] %S" choices)
-            (llm-test--log "[Original work ready] %S; answer: %S" work-ready work)
-            (when (and (assq choice choices)
-                       (string-prefix-p "a" (symbol-name choice))
-                       (llm-test--confirmation-action-p
-                        (nth (string-to-number (substring (symbol-name choice) 1))
-                             catalog) frame)
-                       (not (and (llm-decision-bool-p (alist-get 'confirmation answers))
-                                 (let* ((mb (alist-get 'minibuffer frame))
-                                        (conf (llm-decision-bool-confidence
-                                               (alist-get 'confirmation answers))))
-                                   (if (and (alist-get 'active mb)
-                                            (not (alist-get 'selection-active frame))
-                                            (> (or (alist-get 'input-length mb) 0) 0))
-                                       (> conf 0.5)
-                                     (>= conf llm-test-free-evidence-threshold))))))
-              (let* ((controls (alist-get 'selection-controls frame))
-                     (alternatives
+                      (append (alist-get 'command-events frame) nil))))
+        (dolist (event events)
+          (push (alist-get 'command event) invoked-commands)
+          (push (format "Native command invoked: %s" (alist-get 'command event))
+                history)
+          (setq command-sequence
+                (max command-sequence (alist-get 'sequence event))))
+        (setf (alist-get 'command-events frame) events)
+        (let* ((stage (nth stage-index stages))
+               (checks (seq-filter (lambda (a) (eq (llm-test--action-kind a) 'verify))
+                                   (plist-get stage :actions)))
+               (check (nth check-index checks))
+               (assertion-source
+                (mapconcat
+                 (lambda (id)
+                   (or (cdr (assoc id (llm-test--spec-source-lines setup test))) ""))
+                 (and check (llm-test--action-source check)) "\n"))
+               (mandatory
+                (seq-filter (lambda (r)
+                              (and (llm-test--mandatory-operation-p r setup test)
+                                   (llm-test--operation-before-check-p r check)))
+                            (plist-get stage :requirements)))
+               (requirements
+                (append mandatory
+                        (when (null checks)
+                          (list (list 'observed
+                                      (format "Perform the original requested work for goal: %s"
+                                              (plist-get stage :goal))))))))
+          (when last-action
+            (pcase (llm-test--action-kind last-action)
+              ('command (push (symbol-name (llm-test--action-value last-action))
+                              invoked-commands))
+              ('key (push (llm-test--action-value last-action) invoked-keys)
+                    (when-let* ((b (llm-test--action-binding last-action)))
+                      (push (symbol-name b) invoked-commands)))))
+          ;; Advance any satisfied native requirements by identity.
+          (dolist (req requirements)
+            (when (and (not (member req completed-requirements))
+                       (or (llm-test--prerequisite-evidence-p req frame last-action)
+                           ;; Setup requirements already executed in an earlier stage
+                           ;; remain satisfied without forcing duplicate mode setup.
+                           (and (nth 2 req)
+                                (seq-every-p (lambda (id) (string-prefix-p "setup-" id))
+                                             (nth 2 req))
+                                (pcase (car req)
+                                  ('command (member (cadr req) invoked-commands))
+                                  ('key (member (cadr req) invoked-keys))))))
+              (push req completed-requirements)
+              (push (format "Prerequisite complete from UI/event evidence: %S" req)
+                    history)
+              (llm-test--log "[Prerequisite complete] %S" req)
+              (setq last-action nil actions-since-progress 0)
+              (when (eq (car req) 'command)
+                (when-let* ((event (seq-find
+                                    (lambda (ev)
+                                      (equal (cadr req) (alist-get 'command ev)))
+                                    events)))
+                  (setq events
+                        (seq-filter
+                         (lambda (later)
+                           (> (alist-get 'sequence later)
+                              (alist-get 'sequence event)))
+                         events))
+                  (setf (alist-get 'command-events frame) events)))))
+          (let* ((pending-requirement
+                  (seq-find (lambda (r) (not (member r completed-requirements)))
+                            requirements))
+                 (advance (and (not pending-requirement) (null checks))))
+            (if advance
+                (progn
+                  (push (format "Goal complete: %s" (plist-get stage :goal)) history)
+                  (cl-incf stage-index)
+                  (setq check-index 0 completed-requirements nil
+                        last-action nil actions-since-progress 0)
+                  (when (= stage-index (length stages))
+                    (setq result
+                          (make-llm-test-result
+                           :passed-p t
+                           :reason (format "All goals verified\n%s"
+                                           (mapconcat #'identity
+                                                      (reverse history) "\n"))))))
+              (cl-incf step)
+              (let* ((verdict-choices
+                      (cond
+                       ((eq (car pending-requirement) 'observed)
+                        `((complete . ,(format "Complete: %s" (cadr pending-requirement)))
+                          (continue . "Continue: required work or evidence is still missing")))
+                       (pending-requirement nil)
+                       (t `((verify . ,(format "Verify/%s" (llm-test--action-value check)))
+                            (fail . ,(format "Fail/Observed contradiction: %s"
+                                             (llm-test--action-value check)))
+                            (continue . "Continue: assertion evidence is still missing")))))
+                     (observation (llm-test--compact-observation frame))
+                     (input-state (list (alist-get 'minibuffer frame)
+                                        (alist-get 'selection-active frame)
+                                        (mapcar (lambda (w) (alist-get 'header-line w))
+                                                (append (alist-get 'windows frame) nil))))
+                     (catalog
                       (seq-remove
-                       (lambda (entry)
-                         (and (string-prefix-p "a" (symbol-name (car entry)))
-                              (let ((a (nth (string-to-number
-                                             (substring (symbol-name (car entry)) 1))
-                                            catalog)))
-                                (or (llm-test--confirmation-action-p a frame)
-                                    (and (alist-get 'selection-active frame)
-                                         (not
-                                          (or (eq (car a) 'focus-window)
-                                              (and (eq (car a) 'key)
-                                                   (alist-get (intern (cadr a)) controls))
-                                              (and (eq (car a) 'command)
-                                                   (member (symbol-name (cadr a))
-                                                           (mapcar #'cdr controls))))))))))
-                       choices))
-                     (retry (alist-get
-                             'action
-                             (llm-decide provider
-                                         (list (make-llm-question-choice
-                                                :name 'action :choices alternatives
-                                                :instructions
-                                                "The current UI is not ready to accept. Use its actual active controls to adjust the preview/input, or cancel/recover. Buffer cursor movement does not move a different widget selection."))
-                                         context))))
-                (llm-test--log "[Confirmation deferred] %S; alternatives %S"
-                               (alist-get 'confirmation answers) alternatives)
-                (setq choice (and (llm-decision-choice-p retry)
-                                  (llm-decision-choice-choice retry))
-                      confidence (and (llm-decision-choice-p retry)
-                                      (llm-decision-choice-confidence retry)))
-                (unless (assq choice alternatives) (setq choice 'stuck))))
-            (llm-test--log "[Free decision %d] %s (%s)" step choice confidence)
-            (when (or (not (or (assq choice choices) (and (assq choice verdict-choices)
-                                                          (memq choice '(complete verify fail))
-                                                          work-ready))) (not confidence)
-                                                          (< confidence minimum))
-              (setq choice 'extend))
-            (when (and llm-test-free-check-actions (assq choice choices)
-                       (string-prefix-p "a" (symbol-name choice)))
-              (let ((action (nth (string-to-number
-                                 (substring (symbol-name choice) 1)) catalog)))
-                (unless (llm-test--free-action-appropriate-p
-                         provider action frame context)
-                  (dotimes (_ 2)
-                    (push (list stage-index observation (seq-take action 2)) seen))
-                  (cl-incf declined-actions)
-                  (push (format "Action proposal declined, NOT executed: %S at UI %S"
-                                action (alist-get 'selected-window frame)) history)
-                  (llm-test--log "[Action proposal declined] %S" action)
-                  (setq choice 'reviewed))))
-            (when (and (or (memq choice '(stuck fail))
-                           (>= declined-actions 3)
-                           (and (> llm-test-free-review-after-actions 0)
-                                (not (memq choice '(complete verify fail)))
-                                (>= actions-since-progress
-                                    llm-test-free-review-after-actions))
-                           (and (eq choice 'extend)
-                                (>= extensions llm-test-decision-max-extensions)))
-                       (< reviews llm-test-decision-max-reviews))
-              (cl-incf reviews)
-              (condition-case err
-                  (let ((review (llm-test--review-decision-progress
-                                 (llm-test--planner-provider) emacs-info
-                                 (format "%s\nProposed next decision: %s\nUI actions since last goal/check progress: %d. Review whether this route still advances the original work; propose native recovery when it repeats or changes the wrong target."
-                                         context choice actions-since-progress)
-                                 (or pending-requirement
-                                     (when (not work-ready)
-                                       (list 'observed
-                                             (llm-test--original-work-scope
-                                              setup test check)))))))
-                    (push (format "Progress review: %S" review) history)
-                    (pcase (plist-get review :status)
-                      ('reconsider (setq choice 'reviewed))
-                      ('complete-prerequisite
-                       (if pending-requirement
-                           (setq choice 'complete)
-                         (setq work-proof (list stage-index (llm-test--original-work-scope setup test check) observation)
-                               choice 'reviewed)))
-                      ('recover
-                       (setq pool (append (plist-get review :actions) pool)
-                             choice 'reviewed))))
-                (error (push (format "Progress review error: %s"
-                                     (error-message-string err)) history))))
-            (pcase choice
-              ('reviewed nil)
-              ('complete
-               (push (format "Prerequisite %d observed: %S"
-                             (1+ requirement-index) pending-requirement) history)
-               (cl-incf requirement-index)
-               (setq actions-since-progress 0 declined-actions 0))
-              ('skip
-               (push next-suggestion-index completed-suggestions)
-               (push (format "Skipped route suggestion: %S" next-suggestion) history))
-              ('stuck
-               (setq result (make-llm-test-result
-                             :passed-p nil :reason "No useful action remains")))
-              ('extend
-               (if (>= extensions llm-test-decision-max-extensions)
-                   (setq result (make-llm-test-result
-                                 :passed-p nil :reason "Catalog expansion budget exhausted"))
-                 (cl-incf extensions)
-                 (let ((extra (llm-test--extend-decision-catalog
-                               (llm-test--planner-provider) emacs-info context)))
-                   (setq pool (append extra pool))
-                   (push (format "Requested catalog expansion %d: %S"
-                                 extensions extra) history))))
-              ('fail
-               (setq result (make-llm-test-result
-                             :passed-p nil
-                             :reason (format "Observed contradiction: %s\n%s"
-                                             (cadr check) state))))
-              ('verify
-               (push (format "Verify %S: confidence %s" (cadr check) confidence)
-                     history)
-               (cl-incf check-index)
-               (setq actions-since-progress 0 declined-actions 0)
-               (when (= check-index (length checks))
-                 (cl-incf stage-index)
-                 (setq check-index 0 completed-suggestions nil
-                       requirement-index 0 input-seen nil)
-                 (when (= stage-index (length stages))
-                   (setq result (make-llm-test-result
-                                 :passed-p t
-                                 :reason (format "All goals verified freely\n%s"
-                                                 (mapconcat #'identity
-                                                            (reverse history) "\n")))))))
-              (_
-               (let ((action (nth (string-to-number (substring (symbol-name choice) 1))
-                                  catalog)))
-                 (push (list stage-index observation (seq-take action 2)) seen)
-                 (condition-case err
-                     (let ((outcome (llm-test--decision-act emacs-info action)))
-                       (when-let* ((index
-                                    (cl-loop for a in suggested for i from 0
-                                             when (and
-                                                   (not (memq i completed-suggestions))
-                                                   (llm-test--free-suggestion-matches-p
-                                                    a action))
-                                             return i)))
-                         (push index completed-suggestions))
-                       (setq last-action (llm-test--free-action-with-binding action frame))
-                       (when (and pending-requirement
-                                  (eq (car pending-requirement) (car action))
-                                  (memq (car action) '(buffer-input minibuffer-input)))
-                         (setq input-seen t))
-                       (push (seq-take action 2) executed)
-                       (unless (eq (car action) 'wait)
-                         (cl-incf actions-since-progress))
-                       (push (format "Action %S at selected UI %S => %s"
-                                     action (alist-get 'selected-window frame) outcome)
-                             history)
-                       (llm-test--log "[Free decision action] %S => %s" action outcome)
-                       (sit-for 0.1))
-                   (error (push (format "Execution error: %s"
-                                        (error-message-string err)) history))))))))))
+                       (lambda (a)
+                         (and (not (eq (llm-test--action-kind a) 'wait))
+                              (>= (cl-count (list stage-index observation
+                                                  (llm-test--action-id a))
+                                            seen :test #'equal)
+                                  2)))
+                       (llm-test--action-catalog emacs-info stage pool frame)))
+                     (choices
+                      (append
+                       (cl-loop for a in catalog for i from 0
+                                collect (cons (intern (format "a%d" i))
+                                              (llm-test--action-label a frame)))
+                       (when (< extensions llm-test--decision-max-extensions)
+                         '((extend . "Request missing actions or exact runtime literal input from chat")))
+                       '((stuck . "Stop: no useful operation remains and the goal cannot be judged")))))
+                (unless (equal observation last-observation)
+                  (push (format "Milestone %d observed visible state: %S"
+                                (1+ stage-index) observation)
+                        history))
+                (unless (equal input-state last-input-state)
+                  (push (format "UI input/status transition: %S" input-state) history))
+                (setq last-input-state input-state
+                      last-observation observation
+                      last-state state
+                      last-action nil)
+                (let* ((context
+                        (format "%s\nOriginal setup:\n%s\nOriginal test:\n%s\nInstructions:\n%s\nSuggested operations with execution counts:\n%s\nHistory:\n%s\nCURRENT goal %d/%d: %s\nPending prerequisite: %S\nCURRENT assertion%s: %s\nOriginal assertion source:\n%s\nCURRENT frame:\n%s"
+                                llm-test--decision-observation-guide setup test
+                                (plist-get plan :instructions)
+                                (llm-test--operation-ledger suggestions executed)
+                                (llm-test--history-context history)
+                                (1+ stage-index) (length stages) (plist-get stage :goal)
+                                pending-requirement
+                                (if pending-requirement " (LOCKED)" "")
+                                (and check (llm-test--action-value check))
+                                assertion-source state))
+                       (questions (llm-test--decision-questions
+                                   frame stage setup test check assertion-source
+                                   pending-requirement verdict-choices catalog choices))
+                       (answers (llm-decide provider questions context))
+                       (verdict
+                        (if (and (not pending-requirement)
+                                 (assq 'supported answers)
+                                 (assq 'contradicted answers))
+                            (llm-test--evidence-verdict
+                             (alist-get 'supported answers)
+                             (alist-get 'contradicted answers))
+                          (alist-get 'verdict answers)))
+                       (work (alist-get 'work answers))
+                       (work-scope (when check
+                                     (llm-test--original-work-scope setup test check)))
+                       (work-ready
+                        (or pending-requirement
+                            (equal work-proof (list stage-index work-scope observation))
+                            (and (llm-decision-bool-p work)
+                                 (> (llm-decision-bool-confidence work) 0.5))))
+                       (answer
+                        (if (and work-ready (llm-decision-choice-p verdict)
+                                 (assq (llm-decision-choice-choice verdict) verdict-choices)
+                                 (memq (llm-decision-choice-choice verdict)
+                                       '(complete verify fail))
+                                 (>= (llm-decision-choice-confidence verdict)
+                                     llm-test--decision-min-confidence))
+                            verdict
+                          (alist-get 'action answers)))
+                       (choice (and (llm-decision-choice-p answer)
+                                    (llm-decision-choice-choice answer)))
+                       (confidence (and (llm-decision-choice-p answer)
+                                        (llm-decision-choice-confidence answer)))
+                       (minimum (if (assq choice choices)
+                                    llm-test--action-min-confidence
+                                  llm-test--decision-min-confidence)))
+                  (llm-test--log "[Decision context %d]\n%s" step context)
+                  (llm-test--log "[Decision choices] %S" choices)
+                  (llm-test--log "[Work ready] %S; answer: %S" work-ready work)
+                  (when (and (assq choice choices)
+                             (string-prefix-p "a" (symbol-name choice))
+                             (llm-test--confirmation-action-p
+                              (nth (string-to-number (substring (symbol-name choice) 1))
+                                   catalog)
+                              frame)
+                             (not (llm-test--confirmation-approved-p answers frame)))
+                    (let ((deferred (llm-test--defer-confirmation
+                                     provider frame catalog choices context
+                                     (alist-get 'confirmation answers))))
+                      (setq choice (car deferred)
+                            confidence (cdr deferred))))
+                  (llm-test--log "[Decision %d] %s (%s)" step choice confidence)
+                  (when (or (not (or (assq choice choices)
+                                     (and (assq choice verdict-choices)
+                                          (memq choice '(complete verify fail))
+                                          work-ready)))
+                            (not confidence)
+                            (< confidence minimum))
+                    (setq choice 'extend))
+                  ;; Trigger progress review on failure, stuck, stalled loop, or exhausted extend.
+                  (when (and (or (memq choice '(stuck fail))
+                                 (and (> llm-test--review-after-actions 0)
+                                      (not (memq choice '(complete verify fail)))
+                                      (>= actions-since-progress
+                                          llm-test--review-after-actions))
+                                 (and (eq choice 'extend)
+                                      (>= extensions llm-test--decision-max-extensions)))
+                             (< reviews llm-test--decision-max-reviews))
+                    (cl-incf reviews)
+                    (condition-case err
+                        (let ((review
+                               (llm-test--review-decision-progress
+                                (llm-test--planner-provider) emacs-info
+                                (format "%s\nProposed next decision: %s\nActions since last progress: %d."
+                                        context choice actions-since-progress)
+                                (or pending-requirement
+                                    (when (not work-ready)
+                                      (list 'observed work-scope)))
+                                reference)))
+                          (push (format "Progress review: %S" review) history)
+                          (pcase (plist-get review :status)
+                            ('reconsider (setq choice 'reviewed))
+                            ('complete-prerequisite
+                             (if pending-requirement
+                                 (setq choice 'complete)
+                               (setq work-proof (list stage-index work-scope observation)
+                                     choice 'reviewed)))
+                            ('recover
+                             (setq pool (append (plist-get review :actions) pool)
+                                   choice 'reviewed))
+                            ('stop
+                             (setq result (make-llm-test-result
+                                           :passed-p nil
+                                           :reason (format "Stopped after review: %s\n%s"
+                                                           (plist-get review :evidence)
+                                                           state))
+                                   choice 'reviewed))))
+                      (error (push (format "Progress review error: %s"
+                                           (error-message-string err))
+                                   history))))
+                  (pcase choice
+                    ('reviewed nil)
+                    ('complete
+                     (push pending-requirement completed-requirements)
+                     (push (format "Prerequisite observed: %S" pending-requirement) history)
+                     (setq actions-since-progress 0))
+                    ('stuck
+                     (setq result (make-llm-test-result
+                                   :passed-p nil
+                                   :reason "No useful action remains")))
+                    ('extend
+                     (if (>= extensions llm-test--decision-max-extensions)
+                         (setq result (make-llm-test-result
+                                       :passed-p nil
+                                       :reason "Catalog expansion budget exhausted"))
+                       (cl-incf extensions)
+                       (condition-case err
+                           (let ((extra (llm-test--extend-decision-catalog
+                                         (llm-test--planner-provider) emacs-info
+                                         context reference)))
+                             (setq pool (append extra pool))
+                             (push (format "Requested catalog expansion %d: %S"
+                                           extensions extra)
+                                   history))
+                         (error
+                          (push (format "Catalog expansion error: %s"
+                                        (error-message-string err))
+                                history)))))
+                    ('fail
+                     (setq result (make-llm-test-result
+                                   :passed-p nil
+                                   :reason (format "Observed contradiction: %s\n%s"
+                                                   (llm-test--action-value check) state))))
+                    ('verify
+                     (push (format "Verify %S: confidence %s"
+                                   (llm-test--action-value check) confidence)
+                           history)
+                     (cl-incf check-index)
+                     (setq actions-since-progress 0)
+                     (when (= check-index (length checks))
+                       (cl-incf stage-index)
+                       (setq check-index 0 completed-requirements nil)
+                       (when (= stage-index (length stages))
+                         (setq result
+                               (make-llm-test-result
+                                :passed-p t
+                                :reason (format "All goals verified\n%s"
+                                                (mapconcat #'identity
+                                                           (reverse history) "\n")))))))
+                    (_
+                     (let ((action (nth (string-to-number (substring (symbol-name choice) 1))
+                                        catalog)))
+                       (push (list stage-index observation (llm-test--action-id action)) seen)
+                       (condition-case err
+                           (let ((outcome (llm-test--decision-act emacs-info action)))
+                             (setq last-action (llm-test--action-with-binding action frame))
+                             (push (llm-test--action-id action) executed)
+                             (unless (eq (llm-test--action-kind action) 'wait)
+                               (cl-incf actions-since-progress))
+                             (push (format "Action %S at selected UI %S => %s"
+                                           action (alist-get 'selected-window frame) outcome)
+                                   history)
+                             (llm-test--log "[Decision action] %S => %s" action outcome)
+                             (sit-for 0.1))
+                         (error
+                          (push (format "Execution error: %s" (error-message-string err))
+                                history)))))))))))))
     (setq llm-test--decision-history (reverse history))
-    (or result (make-llm-test-result
-                :passed-p nil
-                :reason (format "Free decision action budget exhausted\n%s"
-                                last-state)))))
-
-(defun llm-test--run-decision-test (provider emacs-info setup test &optional plan)
-  "Execute PLAN or a native catalog through PROVIDER in EMACS-INFO.
-SETUP and TEST supply the original specification."
-  (if (plist-get plan :stages)
-      (if llm-test-free-decision-actions
-          (llm-test--run-free-decision-test provider emacs-info setup test plan)
-        (llm-test--run-stage-decision-test provider emacs-info setup test plan))
-    (llm-test--run-catalog-decision-test provider emacs-info setup test plan)))
+    (or result
+        (make-llm-test-result
+         :passed-p nil
+         :reason (format "Decision action budget exhausted\n%s" last-state)))))
 
 (defun llm-test--run-test-async (provider prompt iteration suggestions callback)
   "Run one async iteration of the agent loop.
@@ -3908,7 +3001,7 @@ so that Emacs remains responsive."
                     :tools tools)))
          (llm-test--decision-history nil)
          (llm-test-planner-provider
-          (if (and llm-test-plan-decision-actions llm-test-free-decision-actions)
+          (if (llm-test--decision-provider)
               (llm-test--planner-provider provider)
             llm-test-planner-provider))
          (decision-plan nil)
@@ -3924,59 +3017,43 @@ so that Emacs remains responsive."
     (llm-test--log "======================================")
     (when-let* ((decision-provider (llm-test--decision-provider)))
       (condition-case err
-          (progn
-            (when llm-test-plan-decision-actions
-              (let ((attempt 0) problem)
-                (while (and (< attempt 2)
-                            (or (= attempt 0) problem))
-                  (cl-incf attempt)
-                  (condition-case planning-error
-                      (progn
-                        (setq decision-plan
-                              (llm-test--plan-decision-actions
-                               (llm-test--planner-provider provider) group-setup
-                               (if problem
-                                   (format "%s\n\nCorrect the previous plan defect: %s\nPrevious draft: %S"
-                                           (llm-test-spec-description test-spec)
-                                           problem
-                                           (list :instructions
-                                                 (plist-get decision-plan :instructions)
-                                                 :stages
-                                                 (plist-get decision-plan :stages)))
-                                 (llm-test-spec-description test-spec))
-                               emacs-info (llm-test-spec-description test-spec)))
-                        (setq problem
-                              (llm-test--audit-action-plan
-                               decision-provider group-setup
-                               (llm-test-spec-description test-spec)
-                               decision-plan)))
-                    (error
-                     (setq problem (error-message-string planning-error))
-                     (llm-test--log "[Initial plan defect] %s" problem))))
-                (when problem (error "Plan audit failed: %s" problem))))
+          (let ((attempt 0) problem)
+            (while (and (< attempt 2) (or (= attempt 0) problem))
+              (cl-incf attempt)
+              (condition-case planning-error
+                  (progn
+                    (setq decision-plan
+                          (llm-test--plan-decision-actions
+                           (llm-test--planner-provider provider) group-setup
+                           (if problem
+                               (format "%s\n\nCorrect the previous plan defect: %s\nPrevious draft: %S"
+                                       (llm-test-spec-description test-spec)
+                                       problem
+                                       (list :instructions
+                                             (plist-get decision-plan :instructions)
+                                             :stages
+                                             (plist-get decision-plan :stages)))
+                             (llm-test-spec-description test-spec))
+                           emacs-info (llm-test-spec-description test-spec)))
+                    (setq problem
+                          (llm-test--audit-action-plan
+                           decision-provider group-setup
+                           (llm-test-spec-description test-spec)
+                           decision-plan)))
+                (error
+                 (setq problem (error-message-string planning-error))
+                 (llm-test--log "[Initial plan defect] %s" problem))))
+            (when problem (error "Plan audit failed: %s" problem))
             (setq final-result
                   (llm-test--run-decision-test
                    decision-provider emacs-info group-setup
                    (llm-test-spec-description test-spec) decision-plan)))
         (error
-         (llm-test--log "[Action plan error] %s" (error-message-string err))
+         (llm-test--log "[Decision test error] %s" (error-message-string err))
          (setq final-result (make-llm-test-result
-                             :passed-p nil :reason (error-message-string err)))))
-      (unless final-result
-        (let ((state (read (llm-test--eval-in-emacs
-                            emacs-info llm-test--frame-state-elisp))))
-          (setf (llm-chat-prompt-interaction-content
-                 (car (llm-chat-prompt-interactions prompt)))
-                (format "%s\n\nPlanned instructions:\n%s\nCompleted action and judgment history:\n%s\nCurrent frame after decision-agent handoff:\n%s"
-                        user-message (plist-get decision-plan :instructions)
-                        (mapconcat #'identity llm-test--decision-history "\n")
-                        state)))))
+                             :passed-p nil :reason (error-message-string err))))))
     (if final-result
         (setq done t)
-      ;; The current llm development head still uses the legacy `incf'
-      ;; macro when dispatching chat tool calls.
-      (unless (fboundp 'incf)
-        (require 'cl))
       (llm-test--run-test-async
        (llm-test--resolve-provider provider) prompt 1 suggestions
        (lambda (result)

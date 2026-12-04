@@ -26,170 +26,42 @@ continues in an async loop -- each iteration is one LLM request/response round
 trip -- until the agent calls ~pass-test~ or ~fail-test~, or the iteration limit
 (~llm-test-max-iterations~, default 100) is reached.
 
-** Optional decision agent
+** Optional Decision Agent
 
-With the current ~llm~ development head, set ~llm-test-decision-provider~ to a
-provider supporting ~llm-decide~.  For command-line tests, use
-~LLM_TEST_DECISION_PROVIDER_ELISP~.  For example:
+To drive tests faster and more cheaply with a decision model, set
+~llm-test-decision-provider~ (or ~LLM_TEST_DECISION_PROVIDER_ELISP~) to a
+provider supporting ~llm-decide~, alongside a planner/chat provider
+(~llm-test-planner-provider~ / ~LLM_TEST_PLANNER_PROVIDER_ELISP~, falling back
+to ~llm-test-provider~ / ~LLM_TEST_PROVIDER_ELISP~) that advertises
+~json-response~.  For example:
 
 #+begin_src sh
 export LLM_TEST_DECISION_PROVIDER_ELISP='(progn (require (quote llm-typesafe)) (make-llm-typesafe :key (getenv "TYPESAFE_KEY")))'
 #+end_src
 
-The decision agent reads the frame and offers bound keys from active keymaps,
-quoted strings from the scenario, deterministic sample text for simple requests,
-and interactive mode commands named in the scenario.  It chooses one action at
-a time and observes the next frame, including active minor modes.  It can
-also return a pass or fail verdict.  Low confidence, repeated unchanged frames,
-or a need for unlisted input hands control to the regular chat agent, configured
-through ~llm-test-provider~ or ~LLM_TEST_PROVIDER_ELISP~.  A chat provider is
-only required if the decision agent hands off; decision-only scenarios can run
-without one.  The decision action
-limit and confidence threshold are configurable through
-~llm-test-decision-max-actions~ and ~llm-test-decision-min-confidence~.
+When a decision provider is configured:
 
-** Experimental planned decision actions
+1. *Planning*: Before execution, the planner inspects native documentation for
+   modes referenced in the YAML and produces ordered stages (goals, suggested
+   user actions, verbatim command/key requirements, and assertions citing the
+   original YAML lines) using JSON Schema.  No Lisp evaluation actions are
+   permitted.
+2. *Adaptive execution*: On each step, the decision model observes the current
+   frame and recorded history, chooses from suggested actions plus native
+   keybindings and visible windows from the current UI, and checks whether
+   active prompts or selections are ready to confirm before accepting them.
+3. *Verification & recovery*: Assertions are evaluated only after required work
+   completes, using separate support and contradiction judgments on visible UI
+   evidence.  When needed runtime values or operations are missing from the
+   catalog, or when execution stalls, the agent can ask the planner for a
+   tool-free catalog extension or progress review without modifying assertions.
+   Unrecoverable failures can hand off to the regular chat agent when
+   ~llm-test-provider~ is available.
 
-Set ~llm-test-plan-decision-actions~ to non-nil alongside a decision provider.
-Before execution, the configured chat provider generates instructions and up to
-12 ordered milestones from the YAML. Each milestone contains user operations
-and separate assertions about the result. Operations have four kinds:
-~command~, ~key~, ~buffer-input~, and ~minibuffer-input~. For example, selecting
-a new buffer requires ~switch-to-buffer~, literal minibuffer input, then ~RET~.
-Repeated operations are preserved as distinct occurrences. Conditional prompt
-responses can be explicitly optional; other operations execute once in order.
-Keys declare their input context: buffer, minibuffer, or a single-key prompt.
-Plans are limited to 60 operations and assertions in total.
-
-The planner requests JSON Schema output with an enum for operation kinds.
-The parser validates the plan and checks command names and key sequences against
-Emacs's native inventory. The planner reads mode documentation before planning.
-It cannot generate Lisp evaluation actions. The planner provider must advertise
-~json-response~. Set ~llm-test-planner-provider~ or
-~LLM_TEST_PLANNER_PROVIDER_ELISP~ to select a separate planning model.
-
-Before execution, the decision provider audits assertion fidelity, coverage,
-explicit ordering dependencies, and documented command behavior
-against the original YAML. A clear defect permits one initial plan revision;
-an invalid or rejected plan fails clearly. It does not silently switch to an
-unplanned agent.
-
-During execution, the decision provider sees the current frame, instructions,
-ordered operations, and the complete action and judgment history. It chooses
-the next operation, skips an explicitly optional response when its condition
-is absent, or requests chat assistance. After each milestone, it checks one assertion at a time, choosing among
-Verify, Fail, and unavailable evidence. A Verify is one judgment; it is not
-followed by a second, potentially contradictory boolean judgment. Once every
-planned assertion passes, the run succeeds. A Fail ends the run. Low confidence,
-unavailable evidence, execution errors, or the action limit can hand control to
-the chat agent, with all previous actions and judgments included.
-
-Frame observations include visible buffer bounds, planned key bindings in the
-selected buffer, and active modes, including explicitly planned global modes.
-They also include visible completion candidates, cursor lines, highlights, and
-single-key prompts. Timed display polling is allowed to settle before observing.
-Changed prompt/input observations remain in history after a prompt closes, so
-intermediate checks can use the evidence actually observed. These help
-distinguish incomplete observations from actual contradictions.
-
-Use ~LLM_TEST_DEBUG=file~ to retain the generated plan, audit, every decision
-and confidence, executed actions, frames, and verification judgments. Each run
-prints its debug log path. Set ~llm-log~ to ~t~ to inspect provider interactions
-in ~*llm log*~. The quality harness saves both kinds of log throughout each run.
-
-For command-line experiments, add ~(setq llm-test-plan-decision-actions t)~ to
-~LLM_TEST_PROVIDER_ELISP~ while constructing the chat provider.  The decision
-provider still comes from ~LLM_TEST_DECISION_PROVIDER_ELISP~.
-
-** Experimental free decision actions
-
-On ~experiment/free-decision-agent~, set both
-~llm-test-plan-decision-actions~ and ~llm-test-free-decision-actions~ to non-nil
-alongside a decision provider. The earlier ordered solution is preserved on
-~experiment/decision-quality~ at ~43ae4da~. Free actions are disabled by default.
-
-The initial chat model supplies ordered goals, faithful assertions, and suggested
-operations. TypeSafe can choose any applicable suggestion or a native binding
-from the current UI, including navigation, help inspection, and recovery.
-Operations can repeat when useful; their order is advisory, while the test's
-explicit requirements remain binding. A fulfilled or inapplicable suggestion
-can be skipped without executing it or passing an assertion. Goal readiness
-and action selection are separate questions in the same decision request. An achieved assertion advances
-without competing with a large operation catalog.
-
-Literal input choices type exactly their quoted value. A ~request-input~ plan
-item declares a value that is only discoverable at runtime; it never types text.
-When needed input or operations are missing, TypeSafe can request a catalog
-extension from the planning model. Extensions use JSON Schema, have no execution
-tools, and cannot change assertions. Each proposed command/key is validated
-against Emacs before becoming a choice. Invalid proposals are logged and rejected.
-TypeSafe then resumes control and chooses the operations itself.
-
-~llm-test-decision-max-extensions~ defaults to two requests per test. The free
-loop uses ~llm-test-decision-max-actions~ as its decision budget; the quality
-harness uses 60 for exploration. Exhausted budgets fail clearly. Repeated
-operations in an unchanged visible state are suppressed after two occurrences.
-Visible observations remain in history, including cursor positions, completion
-candidates, highlights, and prompts, to support intermediate assertions.
-
-This expands freedom within the current goal. Goal/assertion generation still
-happens initially, and native catalogs contain a bounded selection of current
-bindings plus common global bindings. Missing unbound commands or generated
-strings can require chat expansion. Free execution does not enable Elisp tools.
-
-*** Prerequisite backbone experiment
-
-On ~experiment/free-prerequisite-backbone~, free plans also provide an ordered
-~requirements~ list for each goal, separate from suggested routes and assertions.
-The earlier free experiment is preserved at ~b6c470d~. Requirements describe
-actual buffer selections, mode configuration, command/key/input events, or a
-positive observed outcome. The controller records completion evidence and
-offers assertion Verify/Fail only after all prerequisites are complete. Skipping
-route guidance cannot complete a prerequisite.
-
-Evidence uses exported frame facts and actual operation events. Commands invoked
-through native keys count through their observed bindings. An invocation proves
-that an operation was issued; its outcome still needs observation or assertion
-judgment. Required input can be entered in pieces when typing occurred in that
-phase and the exact literal is visible in untransformed text. Literal input
-requirements also become available typing choices. No generated predicates or
-Elisp tools are used.
-
-Other positive prerequisite outcomes use TypeSafe's observation judgment.
-Requirements remain planner-generated, so missing or incorrect prerequisites
-can still affect execution. This experiment changes assertion eligibility; it
-keeps the original assertions immutable.
-
-Each prerequisite cites original setup/test line IDs supplied through a schema
-enum. Dynamic buffer names can use literal prefix and suffix predicates instead
-of invented placeholders. Native invocation events also record commands reached
-through keys or M-x. The exported frame reports writable buffers and search
-input, so literal typing is unavailable in read-only command interfaces.
-
-Free action proposals use ~command~, ~key~, ~input~ and ~request-input~.
-~input~ has an explicit buffer or minibuffer channel; ~request-input~ only
-declares missing runtime text. Internal input operations retain their channel.
-~llm-test-free-action-min-confidence~ defaults to zero: ambiguity among valid
-routes alone does not request new choices. Assertion and prerequisite judgments
-retain ~llm-test-decision-min-confidence~.
-
-~llm-test-decision-max-reviews~ defaults to one tool-free progress review per
-test. A review can propose recovery actions, acknowledge an observed positive
-prerequisite with evidence, or confirm a stop. It cannot complete a native fact
-contract, pass an original assertion, rewrite checks or execute commands.
-Reviews and catalog extensions are counted separately in the quality harness.
-Agent and ~llm-log~ conversations remain under ~quality/runs/~; portable metrics
-and findings are recorded separately. Free execution remains opt-in.
-
-The latest complete B11 rerun achieved 18/26 correct (17/22 original workflows
-and 1/4 exploration), median 13.3 seconds, with zero observed false passes.
-The raw logs contained no observed transport or quota errors. This remains an
-opt-in prototype because the reliability target was not met. See
-[[file:quality-notes.md][current quality notes]] and [[file:quality/backbone-measurements.json][retained measurements]].
-Current conclusions use only this complete eligible batch; the prior notebook
-is preserved in [[file:quality/quality-notes-history.md][the historical archive]].
-The ordered solution remains on ~experiment/decision-quality~ and the earlier
-free solution on ~experiment/free-decision-agent~.
+The decision step budget is controlled by ~llm-test-decision-max-actions~
+(default 40).  Use ~LLM_TEST_DEBUG=file~ to record the generated plan, every
+decision and confidence, executed actions, and frame snapshots; set ~llm-log~
+to ~t~ to inspect raw provider calls in ~*llm log*~.
 
 ** Available Tools
 
@@ -236,17 +108,34 @@ The frame state JSON has this structure:
       "number": 0,
       "buffer": "<buffer name>",
       "mode": "<major mode>",
+      "read-only": false,
       "minor-modes": ["<active minor mode>"],
-      "point": 1,
+      "point-min": 1,
+      "point-max": 42,
+      "visible-start": 1,
+      "visible-end": 42,
+      "display-transformed": false,
+      "highlights": [{"face": "<face>", "text": "<text>"}],
       "lines": ["<visual line 1>", "<visual line 2>"],
+      "point": 1,
+      "point-line": 1,
+      "point-column": 0,
+      "point-line-text": "<text of line at point>",
       "header-line": "<header line text>"
     }
   ],
+  "input-request": null,
+  "selection-active": false,
+  "selection-controls": {},
   "minibuffer": {
     "active": false,
     "prompt": "<prompt text>",
-    "input": "<input so far>"
+    "input": "<input so far>",
+    "point-index": 0,
+    "input-length": 0,
+    "display": "<rendered minibuffer text>"
   },
+  "isearch-active": false,
   "message": "<echo area message>"
 }
 #+end_src
@@ -255,14 +144,18 @@ The top-level ~selected-window~ indicates which window currently has focus (by
 number and buffer name).  Keys and commands act on this window.
 
 Each window's ~lines~ field is an array of strings representing the visible
-visual lines on screen (between ~window-start~ and ~window-end~), like a human
-looking at the Emacs frame.  If a long line is wrapped, it appears as multiple
-entries.  The ~header-line~ field is only present when the window has a header
-line (e.g. for column names or navigation breadcrumbs).
+visual lines on screen (between ~visible-start~ and ~visible-end~), like a
+human looking at the Emacs frame.  A trailing ~\n~ denotes a hard newline;
+entries without ~\n~ are visually wrapped lines.  The ~header-line~ field is
+only present when the window has a header line (e.g. for column names or
+navigation breadcrumbs).
 
 When the minibuffer is active (e.g. after ~M-x~ or a ~completing-read~ prompt),
-the ~minibuffer~ object includes ~prompt~ and ~input~ fields showing the prompt
-text and any input entered so far.
+the ~minibuffer~ object includes ~prompt~, ~input~, ~point-index~,
+~input-length~, and ~display~ fields showing the prompt text and current input.
+Single-key echo-area prompts (e.g. ~y-or-n-p~) appear in ~input-request~, and
+active overriding selection keymaps appear in ~selection-active~ and
+~selection-controls~.
 
 The ~message~ field contains the current echo-area message, if any.  Messages
 often contain hints such as available keybindings or status updates.
@@ -282,10 +175,10 @@ To see what the agent is doing, set ~llm-test-debug~ or the
   the agent's full state at every turn to a temporary file.  The path
   to the file will be printed at the start of the test.
 
-For the decision agent, this log also shows the proposed action catalog, each
-TypeSafe choice and confidence, the exact selected action, and the frame before
-and after each action.  It records the verification confidence and any chat
-handoff.
+For the decision agent, this log also shows the generated stage plan, each
+decision and confidence, the exact selected action, and the frame before and
+after each action.  It records catalog extensions, progress reviews, and any
+chat handoff.
 
 * YAML Test Format
 
@@ -357,13 +250,13 @@ If no provider is configured by any of these methods, the registered
 
 * Testing Your Own Package
 
-When testing a package that isn't installed system-wide, pass ~:load-path~ to
-make it available in the test Emacs subprocess, and ~:init-forms~ for any
+When testing a package that isn't installed system-wide, pass ~:extra-load-path~
+to make it available in the test Emacs subprocess, and ~:init-forms~ for any
 startup code (e.g., requiring packages, configuring variables):
 
 #+begin_src emacs-lisp
 (llm-test-register-tests "path/to/testscripts/"
-  :load-path '("/path/to/my-package" "/path/to/its/dependencies")
+  :extra-load-path '("/path/to/my-package" "/path/to/its/dependencies")
   :init-forms '((require 'my-package)
                 (setq my-variable "value")))
 #+end_src
@@ -390,12 +283,12 @@ If you are doing agentic coding, I recommend writing these tests by hand.  They 
 
 * Quality experiments
 
-See [[file:quality-notes.md][quality-notes.md]] for hypotheses, measurements, failures, and lessons.
-The real-provider harness retains per-run agent traces, ~llm-log~ conversations,
-and independent postcondition results under ~quality/runs/~ (ignored by Git).
-Exploration fixtures under ~quality/~ are loaded through startup init-forms;
-this setup never supplies hidden runtime values to the models.
-The independent checks measure correctness; they never drive the agent.
+The real-provider harness under ~quality/~ retains per-run agent traces,
+~llm-log~ conversations, and independent postcondition results under
+~quality/runs/~ (ignored by Git).  Exploration fixtures under ~quality/~ are
+loaded through startup init-forms; this setup never supplies hidden runtime
+values to the models.  The independent checks measure correctness; they never
+drive the agent.
 
 Create a private JSON credentials file outside the repository with ~openrouter~
 and ~typesafe~ keys, then run:
@@ -405,10 +298,9 @@ python3 quality/run.py trial --model google/gemma-4-31b-it \
   --credentials /path/to/private-credentials.json --llm-directory /path/to/llm
 #+end_src
 
-Use ~--free~ for free decision actions, ~--repeats~ for repeated measurements,
-and ~--case~ for a focused scenario (1–11 original workflows, 12–13 exploration),
-~--routing latency~ to compare provider routing, and ~--reasoning~ to compare
-thinking with the same model. Each scenario starts
-a fresh Emacs. The harness limits a run to 150 seconds, counts timeouts as
-failures, and cleans up its test daemon. Logs contain test text and provider
-responses: inspect them before sharing.
+Use ~--repeats~ for repeated measurements, ~--case~ for a focused scenario
+(1--11 original workflows, 12--13 exploration), ~--routing latency~ to compare
+provider routing, and ~--reasoning~ to compare thinking with the same model.
+Each scenario starts a fresh Emacs.  The harness limits a run to 150 seconds,
+counts timeouts as failures, and cleans up its test daemon.  Logs contain test
+text and provider responses: inspect them before sharing.

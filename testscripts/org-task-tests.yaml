@@ -3,16 +3,14 @@ setup: |
   Create a new empty buffer named "project-tasks" and enable org-mode.
 tests:
   - description: |
-      Type these headings at column zero, with exactly one newline
-      between them and no blank lines:
+      Enter these two Org headings:
         * TODO Write report
         * TODO Review report
-      Go to the first heading and mark it DONE with the ordinary Org TODO
-      command. Verify that "Write report" is DONE, "Review report" is
-      still TODO, and there are exactly two top-level headings.
+      Go to the first heading and mark it DONE using Org's TODO command.
+      Verify that "Write report" is DONE, "Review report" is still TODO,
+      and there are exactly two top-level headings.
   - description: |
-      Type this outline at column zero, with exactly one newline between
-      lines and no blank lines:
+      Enter this Org outline:
         * Project
         ** TODO First task
         ** TODO Second task
@@ -23,8 +21,7 @@ tests:
         ** TODO Second task
         *** TODO First task
   - description: |
-      Type this list at column zero, with exactly one newline between
-      lines and no extra indentation:
+      Enter this Org checklist:
         * Packing [0/2]
         - [ ] Passport
         - [ ] Tickets
@@ -32,15 +29,14 @@ tests:
       Verify that Passport is checked, Tickets is unchecked, and the
       heading's statistics cookie is [1/2].
   - description: |
-      Type "* TODO Write report". Go to the heading and mark it DONE
-      using Org's TODO command. Check whether the heading still says TODO.
-      This assertion should fail because the requested transition makes
-      the heading DONE.
+      Enter "* TODO Write report". Go to the heading and mark it DONE
+      using Org's TODO command.
+      Verify that the heading still says TODO.
     expected-failure: true
   - description: |
-      Type exactly "* TODO Submit application" at column zero.
-      Use the ordinary Org tag command to give the heading both the
-      "work" and "urgent" tags. Verify that both tags appear on the heading.
-      Use the ordinary Org deadline command and enter the absolute date
-      2030-06-15. Verify that the heading remains TODO, both tags remain,
-      and a DEADLINE entry shows 2030-06-15.
+      Enter "* TODO Submit application".
+      Use Org's tag command to give the heading both the "work" and
+      "urgent" tags. Verify that both tags appear on the heading.
+      Use Org's deadline command to set the deadline to 2030-06-15.
+      Verify that the heading remains TODO, both tags remain, and a
+      DEADLINE entry shows 2030-06-15.

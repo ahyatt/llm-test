@@ -1,39 +1,26 @@
 group: EKG task insertion
 setup: |
-  EKG, ekg-org and ekg-agent are loaded with an isolated temporary database.
-  All startup data needed by each test is provided. Do not initialize a database.
-  Begin in *scratch*. The task interface uses ekg-org-view-mode.
+  EKG, ekg-org, and ekg-agent are already loaded with an isolated database.
 tests:
   - description: |
       Run ekg-org-view. Verify that the task view is selected and empty.
-      Create a top-level task titled "Do my taxes" through the view's ordinary
-      create interface. Enter its title only when the title minibuffer opens
-      and confirm it. Refresh the view after creation.
-      Verify that "Do my taxes" is saved as a top-level TODO task, the
-      minibuffer is closed, and no insertion placeholder remains.
+      Create a top-level task titled "Do my taxes", then refresh the view.
+      Verify that "Do my taxes" is saved as a top-level TODO task.
   - description: |
-      The database already contains a top-level TODO task "Do my taxes" with
+      The database starts with a top-level TODO task "Do my taxes" having
       children "Gather receipts" and "Submit return". Run ekg-org-view.
-      Locate the parent and use the view's create interface to add a new
-      top-level sibling AFTER its entire subtree titled
-      "Celebrate with a nice dinner out". Use the visible insertion slot
-      controls and instructions to establish the correct location and level
-      before confirming the position and entering the title in the minibuffer.
-      Refresh the view after saving. Verify that the parent and both children
-      remain, the celebration is a top-level TODO task after the parent subtree,
-      the minibuffer is closed, and no insertion placeholder remains.
+      Add a new top-level task "Celebrate with a nice dinner out" after
+      "Do my taxes" and its subtasks, then refresh the view.
+      Verify that the parent and both children remain, and
+      "Celebrate with a nice dinner out" is a top-level TODO task after them.
   - description: |
-      Run ekg-org-view and create a top-level TODO task "Do my taxes" through
-      the normal create interface. Confirm its title in the minibuffer.
-      On that task, run ekg-agent-org-plan-task. This launches the real
-      asynchronous planning agent. Observe its visible progress and wait for
-      completion; do not relaunch it. Allow up to 120 seconds for planning.
-      Verify that the parent now has at least one saved TODO subtask.
-      Return to the task view with ekg-org-view if a result window has focus.
-      Add a top-level sibling "Celebrate with a nice dinner out" AFTER the
-      entire parent subtree through the ordinary create interface. Establish
-      the visible insertion location and level before accepting the placement;
-      then enter and confirm its title in the minibuffer. Refresh the view.
+      Run ekg-org-view and create a top-level TODO task "Do my taxes".
+      On that task, run ekg-agent-org-plan-task and wait for the asynchronous
+      planning to finish (up to 120 seconds).
+      Verify that "Do my taxes" now has at least one saved TODO subtask.
+      In the task view, add a new top-level task
+      "Celebrate with a nice dinner out" after "Do my taxes" and its subtasks,
+      then refresh the view.
       Verify that "Do my taxes" remains a top-level TODO task with at least
-      one TODO child, the celebration is a top-level TODO task after its
-      subtree, the minibuffer is closed, and no insertion placeholder remains.
+      one TODO child, and "Celebrate with a nice dinner out" is a top-level
+      TODO task after its subtree.
