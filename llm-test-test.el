@@ -115,6 +115,26 @@ function concatenates them into a single string."
     (should-error
      (llm-test--plan-decision-actions nil "Enable org-mode." "Check text."))))
 
+(ert-deftest llm-test-planning-reference-loads-autoloaded-commands ()
+  "Autoloaded entry commands like calc expose subcommands and live validation."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (let ((ref (llm-test--planning-reference
+                    info "Start calc." "Open calc-tutorial.")))
+          (should (member "calc-tutorial" (plist-get ref :commands)))
+          (llm-test--eval-in-emacs
+           info "(defun llm-test-dynamic-cmd () (interactive) nil)")
+          (let ((accepted (llm-test--validated-catalog-actions
+                           info '(:commands ())
+                           '((("kind" . "command")
+                              ("value" . "llm-test-dynamic-cmd")
+                              ("description" . "Run dynamic command")
+                              ("context" . "buffer"))))))
+            (should (= (length accepted) 1))
+            (should (eq (llm-test--action-value (car accepted))
+                        'llm-test-dynamic-cmd))))
+      (llm-test--stop-emacs info))))
+
 (ert-deftest llm-test-planning-reference-resolves-subprocess-only-mode ()
   "Modes loaded only in the subprocess via :init-forms are resolved and documented."
   (let ((info (llm-test--start-emacs
@@ -245,6 +265,66 @@ function concatenates them into a single string."
                   nil 'emacs "Enable org-mode." "Verify ready." plan)))
         (should (llm-test-result-passed-p res))
         (should (equal executed '(org-mode)))))))
+
+(ert-deftest llm-test-duplicate-requirement-across-stages-satisfied-once ()
+  "Identical requirements citing the same source line are satisfied once across stages."
+  (let* ((calls 0)
+         (executed nil)
+         (plan (list :instructions "Run occur twice for two distinct steps"
+                     :stages
+                     (list
+                      (list :goal "Prepare and run first occur"
+                            :actions
+                            (list (make-llm-test--action :kind 'command :value 'occur
+                                                         :description "Run occur" :context "buffer"))
+                            :requirements '((command "occur" ("test-2"))))
+                      (list :goal "Duplicate stage with same occur source"
+                            :actions
+                            (list (make-llm-test--action :kind 'command :value 'occur
+                                                         :description "Run occur" :context "buffer"))
+                            :requirements '((command "occur" ("test-2"))))
+                      (list :goal "Run distinct second occur and verify"
+                            :actions
+                            (list (make-llm-test--action :kind 'command :value 'occur
+                                                         :description "Run occur again" :context "buffer")
+                                  (make-llm-test--action :kind 'verify :value "Matches shown"
+                                                         :source '("test-4")))
+                            :requirements '((command "occur" ("test-3"))))))))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) "nil"))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_)
+                 (concat "{\"selected-window\":{\"number\":0,\"buffer\":\"b\"},"
+                         "\"windows\":[{\"number\":0,\"buffer\":\"b\",\"mode\":\"text-mode\",\"lines\":[\"\"]}],"
+                         "\"minibuffer\":{\"active\":false}}")))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ action)
+                 (push (llm-test--action-value action) executed)
+                 "ok"))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-decide)
+               (lambda (&rest _)
+                 (cl-incf calls)
+                 (pcase calls
+                   ;; Stage 1: run occur for test-2, then complete stage 1.
+                   (1 `((action . ,(make-llm-decision-choice :choice 'a0 :confidence 0.95))))
+                   (2 `((verdict . ,(make-llm-decision-choice :choice 'complete :confidence 0.95))
+                        (action . ,(make-llm-decision-choice :choice 'stuck :confidence 0.1))))
+                   ;; Stage 2: duplicate (command "occur" ("test-2")) is already satisfied.
+                   (3 `((verdict . ,(make-llm-decision-choice :choice 'complete :confidence 0.95))
+                        (action . ,(make-llm-decision-choice :choice 'stuck :confidence 0.1))))
+                   ;; Stage 3: distinct (command "occur" ("test-3")) still requires occur.
+                   (4 `((action . ,(make-llm-decision-choice :choice 'a0 :confidence 0.95))))
+                   (_ `((work . ,(make-llm-decision-bool :confidence 0.95))
+                        (supported . ,(make-llm-decision-bool :confidence 0.95))
+                        (contradicted . ,(make-llm-decision-bool :confidence 0.05))
+                        (action . ,(make-llm-decision-choice :choice 'stuck :confidence 0.1))))))))
+      (let ((res (llm-test--run-decision-test
+                  nil 'emacs "Fresh session."
+                  "Prepare buffer.\nRun occur first.\nRun occur second.\nVerify matches."
+                  plan)))
+        (should (llm-test-result-passed-p res))
+        (should (equal executed '(occur occur)))))))
 
 (ert-deftest llm-test-mandatory-requirements-work-out-of-source-order ()
   "Out-of-order stage requirements do not re-lock on earlier completed commands."
@@ -592,6 +672,29 @@ function concatenates them into a single string."
           (should (equal "\"parent\\nchild\\n\""
                          (llm-test--eval-in-emacs
                           info "(with-current-buffer \"prefixes\" (buffer-substring-no-properties (point-min) (point-max)))"))))
+      (llm-test--stop-emacs info))))
+
+(ert-deftest llm-test-frame-capture-handles-narrowed-buffer ()
+  "Frame capture clamps window bounds cleanly when a buffer is narrowed."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (progn
+          (llm-test--eval-in-emacs
+           info "(progn
+                   (switch-to-buffer \"narrowed\")
+                   (insert \"before-1\\nbefore-2\\nvisible-line\\nafter-1\\nafter-2\\n\")
+                   (goto-char (point-min))
+                   (search-forward \"visible-line\")
+                   (narrow-to-region (line-beginning-position) (line-end-position)))")
+          (let* ((frame (json-parse-string (llm-test--decision-frame info)
+                                           :object-type 'alist :array-type 'list))
+                 (window (car (alist-get 'windows frame)))
+                 (pmin (alist-get 'point-min window))
+                 (pmax (alist-get 'point-max window)))
+            (should (equal (alist-get 'buffer window) "narrowed"))
+            (should (<= pmin (alist-get 'visible-start window) pmax))
+            (should (<= pmin (alist-get 'visible-end window) pmax))
+            (should (equal (alist-get 'lines window) '("visible-line")))))
       (llm-test--stop-emacs info))))
 
 (ert-deftest llm-test-focus-selects-only-the-observed-live-window ()

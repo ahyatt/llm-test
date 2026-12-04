@@ -18,9 +18,9 @@ CASES = [("visual-line-tests.yaml", 1), ("ido-tests.yaml", 1)] + [
      ("basic-editing-tests.yaml", 2),
      ("../quality-scenarios/exploration.yaml", 1),
      ("../quality-scenarios/exploration.yaml", 2),
-     ("../quality-scenarios/ekg-insertion.yaml", 1),
-     ("../quality-scenarios/ekg-insertion.yaml", 2),
-     ("../quality-scenarios/ekg-insertion.yaml", 3)]
+     ("../quality-scenarios/builtin-workflows.yaml", 1),
+     ("../quality-scenarios/builtin-workflows.yaml", 2),
+     ("../quality-scenarios/builtin-workflows.yaml", 3)]
 
 parser = argparse.ArgumentParser(__doc__)
 parser.add_argument("label")
@@ -32,14 +32,11 @@ parser.add_argument("--routing", choices=["throughput", "latency"],
 parser.add_argument("--model", default="google/gemma-4-31b-it")
 parser.add_argument("--credentials", required=True, type=Path)
 parser.add_argument("--llm-directory", required=True, type=Path)
-parser.add_argument("--ekg-directory", type=Path, help="Optional EKG checkout for task-view scenarios")
 parser.add_argument("--output", type=Path, default=ROOT / "quality" / "runs")
 args = parser.parse_args()
-selected_cases = args.case or list(range(1, 17 if args.ekg_directory else 14))
-if any(n < 1 or n > 16 for n in selected_cases):
-    parser.error("Case numbers must be between 1 and 16")
-if any(n > 13 for n in selected_cases) and not args.ekg_directory:
-    parser.error("EKG cases require --ekg-directory")
+selected_cases = args.case or list(range(1, len(CASES) + 1))
+if any(n < 1 or n > len(CASES) for n in selected_cases):
+    parser.error(f"Case numbers must be between 1 and {len(CASES)}")
 out = args.output / args.label
 out.mkdir(parents=True, exist_ok=True)
 snapshot = out / "source"
@@ -47,7 +44,6 @@ snapshot.mkdir(exist_ok=True)
 shutil.copy2(ROOT / "llm-test.el", snapshot / "llm-test.el")
 shutil.copy2(ROOT / "quality" / "run.el", snapshot / "run.el")
 shutil.copy2(ROOT / "quality" / "fixtures.el", snapshot / "fixtures.el")
-shutil.copy2(ROOT / "quality" / "ekg-fixtures.el", snapshot / "ekg-fixtures.el")
 shutil.copytree(ROOT / "quality" / "scenarios", snapshot / "quality-scenarios",
                 dirs_exist_ok=True)
 shutil.copytree(ROOT / "testscripts", snapshot / "testscripts", dirs_exist_ok=True)
@@ -57,12 +53,8 @@ revision = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"],
                                    cwd=ROOT, text=True).strip()
 packages = (sorted((ROOT / ".eldev").glob("*/packages/*/"))
             + sorted((args.llm_directory / ".eldev").glob("*/packages/*/")))
-if args.ekg_directory:
-    packages += sorted((args.ekg_directory / ".eldev").glob("*/packages/*/"))
 command = ["emacs", "-Q", "--batch", "--eval", "(setq load-prefer-newer t)"]
-for directory in ([snapshot, args.llm_directory.resolve()]
-                  + ([args.ekg_directory.resolve()] if args.ekg_directory else [])
-                  + packages):
+for directory in [snapshot, args.llm_directory.resolve()] + packages:
     if directory.parent.name == "packages" and directory.name.startswith(("llm-", "llm-test-")):
         continue
     command += ["-L", str(directory)]
@@ -80,18 +72,14 @@ for repeat in range(1, args.repeats + 1):
                    LLM_TEST_QUALITY_INDEX=str(index),
                    LLM_TEST_QUALITY_PROCESS=str(prefix) + ".process.json",
                    LLM_TEST_QUALITY_AGENT_LOG=str(prefix) + ".agent.log",
-                   LLM_TEST_QUALITY_INNER_LLM_LOG=str(prefix) + ".inner.llm.log",
                    LLM_TEST_QUALITY_LLM_LOG=str(prefix) + ".llm.log")
-        if args.ekg_directory:
-            env["LLM_TEST_QUALITY_EKG_DIRECTORY"] = str(args.ekg_directory.resolve())
         if args.reasoning:
             env["LLM_TEST_QUALITY_REASONING"] = "true"
         started = time.monotonic()
         with open(str(prefix) + ".stdout.log", "w") as log:
             try:
                 result = subprocess.run(command, cwd=ROOT, env=env, stdout=log,
-                                        stderr=subprocess.STDOUT,
-                                        timeout=240 if number == 16 else 150)
+                                        stderr=subprocess.STDOUT, timeout=150)
                 exit_code = result.returncode
             except subprocess.TimeoutExpired:
                 exit_code = 124

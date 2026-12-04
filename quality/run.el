@@ -7,7 +7,7 @@
 ;; it under the terms of the GNU General Public License as published by
 ;; the Free Software Foundation, either version 3 of the License, or
 ;; (at your option) any later version.
-;; This program is distributed without any warranty.  See the GNU General
+;; This program is distributed without any warranty.  See the GNU
 ;; Public License for details: <https://www.gnu.org/licenses/>.
 
 ;;; Commentary:
@@ -185,30 +185,28 @@
                     llm-test-quality-menu-selected
                     (equal (buffer-name) llm-test-quality-target-name)
                     (string-match-p \"Found by exploring\" (buffer-string))))")
-           (`("EKG task insertion" . ,case)
-            (format
-             "(and (not (active-minibuffer-window))
-                   (with-current-buffer \"*ekg-org-tasks*\"
-                     (not ekg-org-view--insert-overlay))
-                   (let* ((roots (ekg-org-view--sorted-top-level))
-                          (titles (mapcar #'ekg-org--note-title roots)))
-                     (and (equal titles '%S)
-                          (seq-every-p (lambda (n) (equal (ekg-org--state n) \"TODO\")) roots)
-                          %s)))"
-             (if (= case 1) '("Do my taxes")
-               '("Do my taxes" "Celebrate with a nice dinner out"))
-             (cond
-              ((= case 1) "t")
-              ((= case 3)
-               "(let ((children (ekg-org-get-child-notes-of-id
-                                 (ekg-note-id (car roots)))))
-                  (and children
-                       (seq-some (lambda (n) (equal (ekg-org--state n) \"TODO\"))
-                                 children)))")
-              (t "(equal (sort (mapcar #'ekg-org--note-title
-                              (ekg-org-get-child-notes-of-id
-                               (ekg-note-id (car roots)))) #'string<)
-                       '(\"Gather receipts\" \"Submit return\"))"))))
+           (`("Built-in Emacs workflows" . 1)
+            "(and (not (active-minibuffer-window))
+                  (get-buffer \"completion-test\")
+                  (with-current-buffer \"completion-test\"
+                    (and (eq major-mode 'emacs-lisp-mode)
+                         (string-match-p \"(string-trim-right\" (buffer-string)))))")
+           (`("Built-in Emacs workflows" . 2)
+            "(and (not (active-minibuffer-window))
+                  (get-buffer \"*Calculator*\")
+                  (with-current-buffer \"*Calculator*\"
+                    (string-match-p \"^1:[ \\t]+84$\" (buffer-string)))
+                  (get-buffer \"*info*\")
+                  (with-current-buffer \"*info*\"
+                    (equal Info-current-node \"Interactive Tutorial\")))")
+           (`("Built-in Emacs workflows" . 3)
+            "(and (not (active-minibuffer-window))
+                  (get-buffer \"*Occur*\")
+                  (equal (buffer-name (window-buffer (selected-window))) \"project-notes\")
+                  (with-current-buffer \"project-notes\"
+                    (string-match-p \"TODO Call dentist\"
+                                    (buffer-substring-no-properties
+                                     (line-beginning-position) (line-end-position)))))")
            (_ (error "No independent oracle for %s/%s" name index)))))
     (equal "t" (llm-test--eval-in-emacs info (format "(and %s t)" code)))))
 
@@ -242,21 +240,11 @@
        (group (llm-test--parse-yaml-file file))
        (spec (nth (1- index) (llm-test-group-tests group)))
        (info (llm-test--start-emacs
-              :extra-load-path
-              (when (equal (llm-test-group-name group) "EKG task insertion")
-                (unless (getenv "LLM_TEST_QUALITY_EKG_DIRECTORY")
-                  (error "EKG task-view scenarios require --ekg-directory"))
-                load-path)
               :init-forms
-              (cond
-               ((equal (llm-test-group-name group) "UI exploration")
+              (when (equal (llm-test-group-name group) "UI exploration")
                 `((load ,(expand-file-name
                           "fixtures.el" (file-name-directory load-file-name))
-                        nil t)))
-               ((equal (llm-test-group-name group) "EKG task insertion")
-                `((load ,(expand-file-name
-                          "ekg-fixtures.el" (file-name-directory load-file-name))
-                        nil t))))))
+                        nil t)))))
        (start (float-time))
        (record nil))
   (with-temp-file (getenv "LLM_TEST_QUALITY_PROCESS")

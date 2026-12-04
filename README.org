@@ -299,7 +299,7 @@ python3 quality/run.py trial --model google/gemma-4-31b-it \
 #+end_src
 
 Use ~--repeats~ for repeated measurements, ~--case~ for a focused scenario
-(1--11 original workflows, 12--13 exploration), ~--routing latency~ to compare
+(1--11 original workflows, 12--13 exploration, 14--16 built-in Emacs workflows), ~--routing latency~ to compare
 provider routing, and ~--reasoning~ to compare thinking with the same model.
 Each scenario starts a fresh Emacs.  The harness limits a run to 150 seconds,
 counts timeouts as failures, and cleans up its test daemon.  Logs contain test

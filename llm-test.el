@@ -400,62 +400,84 @@ The YAML should contain a single group document with keys:
             (llm-test--append-events before-table pos pieces))
       (apply #'concat (nreverse pieces)))))
 
+(defun llm-test--window-bounds (w)
+  (with-current-buffer (window-buffer w)
+    (let* ((pmin (point-min))
+           (pmax (point-max))
+           (raw-start (window-start w))
+           (start (min pmax (max pmin raw-start)))
+           (raw-end (window-end w t))
+           (end (if (and (<= pmin raw-start pmax) (<= start raw-end pmax))
+                    raw-end
+                  (save-excursion
+                    (goto-char start)
+                    (vertical-motion (max 1 (window-body-height w)) w)
+                    (min pmax (max start (point)))))))
+      (cons start end))))
+
 (defun llm-test--window-lines (w)
   (with-current-buffer (window-buffer w)
     (save-excursion
-      (save-restriction
-        (widen)
-        (let* ((start (window-start w))
-               (end (window-end w t))
-               (lines nil))
-          (goto-char start)
-          (while (< (point) end)
-            (let ((line-start (point)))
-              (vertical-motion 1 w)
-              (let ((line-end (point)))
-                (if (<= line-end line-start)
-                    (goto-char end) ; avoid infinite loop
-                  (push (concat
-                         (let ((prefix (get-char-property
-                                        line-start
-                                        (if (= line-start
-                                               (save-excursion
-                                                 (goto-char line-start)
-                                                 (line-beginning-position)))
-                                            'line-prefix 'wrap-prefix) w)))
-                           (if (stringp prefix)
-                               (substring-no-properties prefix) \"\"))
-                         (llm-test--window-contents-range w line-start line-end))
-                        lines)))))
-          (nreverse lines))))))
+      (let* ((bounds (llm-test--window-bounds w))
+             (start (car bounds))
+             (end (cdr bounds))
+             (lines nil))
+        (goto-char start)
+        (while (< (point) end)
+          (let ((line-start (point)))
+            (vertical-motion 1 w)
+            (let ((line-end (min end (point))))
+              (if (<= line-end line-start)
+                  (goto-char end) ; avoid infinite loop
+                (push (concat
+                       (let ((prefix (get-char-property
+                                      line-start
+                                      (if (= line-start
+                                             (save-excursion
+                                               (goto-char line-start)
+                                               (line-beginning-position)))
+                                          'line-prefix 'wrap-prefix) w)))
+                         (if (stringp prefix)
+                             (substring-no-properties prefix) \"\"))
+                       (llm-test--window-contents-range w line-start line-end))
+                      lines)))))
+        (nreverse lines)))))
 
 (defun llm-test--window-point-state (w)
   (with-current-buffer (window-buffer w)
     (save-excursion
-      (goto-char (window-point w))
-      (list :point (point) :point-line (line-number-at-pos)
-            :point-column (current-column)
-            :point-line-text
-            (when (<= (window-start w) (point) (window-end w t))
-              (llm-test--window-contents-range
-               w (max (window-start w) (line-beginning-position))
-               (min (window-end w t) (line-end-position))))))))
+      (let* ((bounds (llm-test--window-bounds w))
+             (start (car bounds))
+             (end (cdr bounds)))
+        (goto-char (window-point w))
+        (list :point (point) :point-line (line-number-at-pos)
+              :point-column (current-column)
+              :point-line-text
+              (when (<= start (point) end)
+                (llm-test--window-contents-range
+                 w (max start (line-beginning-position))
+                 (min end (line-end-position)))))))))
 
 (defun llm-test--window-highlights (w)
   (with-current-buffer (window-buffer w)
-    (vconcat
-     (cl-loop for overlay in (overlays-in (window-start w) (window-end w t))
-              for face = (overlay-get overlay 'face)
-              when (and face (not (overlay-get overlay 'invisible)))
-              collect
-              (let ((start (max (window-start w) (overlay-start overlay)))
-                    (end (min (window-end w t) (overlay-end overlay))))
-                (list :start start :end end :face (format \"%s\" face)
-                      :text (llm-test--window-contents-range w start end)))))))
+    (let* ((bounds (llm-test--window-bounds w))
+           (bounds-start (car bounds))
+           (bounds-end (cdr bounds)))
+      (vconcat
+       (cl-loop for overlay in (overlays-in bounds-start bounds-end)
+                for face = (overlay-get overlay 'face)
+                when (and face (not (overlay-get overlay 'invisible)))
+                collect
+                (let* ((start (max bounds-start (overlay-start overlay)))
+                       (end (max start (min bounds-end (overlay-end overlay)))))
+                  (list :start start :end end :face (format \"%s\" face)
+                        :text (llm-test--window-contents-range w start end))))))))
 
 (defun llm-test--window-display-transformed-p (w)
   (with-current-buffer (window-buffer w)
-    (let ((start (window-start w)) (end (window-end w t)))
+    (let* ((bounds (llm-test--window-bounds w))
+           (start (car bounds))
+           (end (cdr bounds)))
       (and (or (text-property-not-all start end 'display nil)
                (text-property-not-all start end 'line-prefix nil)
                (text-property-not-all start end 'wrap-prefix nil)
@@ -482,7 +504,8 @@ The YAML should contain a single group document with keys:
                          (list
                           (let ((hdr (with-current-buffer buf
                                        (when header-line-format
-                                         (format-mode-line header-line-format nil w buf)))))
+                                         (format-mode-line header-line-format nil w buf))))
+                                (bounds (llm-test--window-bounds w)))
                             (append
                              (list :number win-num
                                    :buffer name
@@ -502,8 +525,8 @@ The YAML should contain a single group document with keys:
                                                             llm-test--observed-modes))))))
                                    :point-min (with-current-buffer buf (point-min))
                                    :point-max (with-current-buffer buf (point-max))
-                                   :visible-start (window-start w)
-                                   :visible-end (window-end w t)
+                                   :visible-start (car bounds)
+                                   :visible-end (cdr bounds)
                                    :display-transformed
                                    (or (llm-test--window-display-transformed-p w)
                                        json-false)
@@ -1393,12 +1416,21 @@ TIMEOUT defaults to 45 seconds."
 Resolves mode symbols and command definitions inside the test subprocess
 without enabling modes or changing test buffers."
   (when emacs-info
-    (let* ((candidates (llm-test--candidate-mode-names (concat setup "\n" test)))
+    (let* ((combined (concat setup "\n" test))
+           (candidates (llm-test--candidate-mode-names combined))
+           (tokens (delete-dups
+                    (seq-filter
+                     (lambda (tok)
+                       (and (>= (length tok) 3)
+                            (llm-test--user-command-p tok)
+                            (not (member tok candidates))))
+                     (split-string (downcase combined) "[^[:alnum:]-]+" t))))
            (disallowed llm-test--disallowed-command-regexp)
            (code
             `(let ((candidates ',candidates)
+                   (tokens ',tokens)
                    (disallowed ,disallowed)
-                   modes commands keys docs details)
+                   modes extra-maps commands keys docs details)
                (dolist (name candidates)
                  (let ((sym (intern name)))
                    (when (and (fboundp sym) (autoloadp (symbol-function sym)))
@@ -1411,16 +1443,34 @@ without enabling modes or changing test buffers."
                                    (truncate-string-to-width
                                     (or (documentation sym) "") 1200))
                            docs))))
+               ;; Load autoloaded entry-point commands named in the spec (e.g. calc)
+               ;; so their subcommands and mode maps are visible to the planner.
+               (dolist (name tokens)
+                 (let ((sym (intern-soft name)))
+                   (when (and sym (fboundp sym)
+                              (autoloadp (symbol-function sym))
+                              (not (string-match-p disallowed name)))
+                     (ignore-errors (autoload-do-load (symbol-function sym) sym))
+                     (when (commandp sym)
+                       (push name commands)
+                       (push (format "%s: %s" sym
+                                     (truncate-string-to-width
+                                      (or (documentation sym) "") 1200))
+                             docs)
+                       (let ((map-sym (intern-soft (concat name "-mode-map"))))
+                         (when (and map-sym (boundp map-sym))
+                           (push (symbol-value map-sym) extra-maps)))))))
                (setq modes (nreverse modes))
-               (dolist (map (cons
-                             (current-global-map)
+               (dolist (map (append
+                             (list (current-global-map))
                              (delq nil
                                    (mapcar
                                     (lambda (mode)
                                       (let ((sym (intern (concat (symbol-name mode)
                                                                  "-map"))))
                                         (when (boundp sym) (symbol-value sym))))
-                                    modes))))
+                                    modes))
+                             extra-maps))
                  (when (keymapp map)
                    (dolist (entry (accessible-keymaps map))
                      (map-keymap
@@ -2094,10 +2144,16 @@ history frames do not describe the current UI."
                  (action (llm-test--parse-action-item item-copy)))
             (pcase (llm-test--action-kind action)
               ('command
-               (when reference
-                 (unless (member (symbol-name (llm-test--action-value action))
-                                 (plist-get reference :commands))
-                   (error "Unknown command: %s" (llm-test--action-value action)))))
+               (let ((name (symbol-name (llm-test--action-value action))))
+                 (unless (or (and reference
+                                  (member name (plist-get reference :commands)))
+                             (and emacs-info
+                                  (eq t (read (llm-test--eval-in-emacs
+                                               emacs-info
+                                               (format "(and (commandp (intern-soft %S)) t)"
+                                                       name)))))
+                             (and (not reference) (not emacs-info)))
+                   (error "Unknown command: %s" name))))
               ('key
                (if (equal (llm-test--action-context action) "key-prompt")
                    (unless (= (length (kbd (llm-test--action-value action))) 1)
@@ -2145,6 +2201,8 @@ Reuses cached REFERENCE when supplied instead of rescanning Emacs."
             "Include wait ONLY for an active asynchronous operation. "
             "Pair prompting commands with separate minibuffer-input and key RET. "
             "Copy exact runtime values from the CURRENT frame. "
+            "Never propose buffer-input when the selected window is read-only; "
+            "use key or command actions instead. "
             "To clear incorrect minibuffer input, propose C-a and C-k before "
             "typing the replacement. Never change assertions or propose eval, "
             "file-loading, or shell commands.")
@@ -2195,6 +2253,7 @@ Reuses cached REFERENCE when supplied."
             "correction; propose normal user actions.\n"
             "- stop: when a failure or deliberately false assertion is supported "
             "after its requested operations, or no recovery exists (actions=[]).\n"
+            "Never propose buffer-input for a read-only window (use key or command). "
             "Never modify assertions, fabricate passing text for a false check, "
             "or propose eval/load/shell commands. Completed prompts need not remain "
             "visible when recorded actions and UI show completion.")
@@ -2257,7 +2316,16 @@ Reuses cached REFERENCE when supplied."
                 (alist-get (intern value) controls)
                 (member value '("C-g" "C-h b" "C-h m")))
             (pcase context
-              ("buffer" (not (or active reader)))
+              ("buffer"
+               (and (not reader)
+                    (or (not active)
+                        ;; Allow single-char keys explicitly rebound by a
+                        ;; specialized minibuffer keymap (e.g. calcDigit-map).
+                        (and (= (length value) 1)
+                             (let ((b (alist-get (intern value)
+                                                 (alist-get 'key-bindings frame))))
+                               (and (stringp b)
+                                    (not (equal b "self-insert-command"))))))))
               ("minibuffer" active)
               ("key-prompt" reader)
               (_ (not reader))))))))
@@ -2576,6 +2644,7 @@ VERDICT-CHOICES, CATALOG, and CHOICES describe the current step."
                            suggestions))
          (stage-index 0) (check-index 0) (step 0) (extensions 0) (reviews 0)
          (completed-requirements nil)
+         (satisfied-requirements nil)
          (invoked-commands nil) (invoked-keys nil)
          (last-action nil) (command-sequence 0)
          (history nil) (executed nil) (seen nil) (last-observation nil)
@@ -2642,7 +2711,9 @@ VERDICT-CHOICES, CATALOG, and CHOICES describe the current step."
           ;; Advance any satisfied native requirements by identity.
           (dolist (req requirements)
             (when (and (not (member req completed-requirements))
-                       (or (llm-test--prerequisite-evidence-p req frame last-action)
+                       (or (and (nth 2 req)
+                                (member req satisfied-requirements))
+                           (llm-test--prerequisite-evidence-p req frame last-action)
                            ;; Setup requirements already executed in an earlier stage
                            ;; remain satisfied without forcing duplicate mode setup.
                            (and (nth 2 req)
@@ -2652,6 +2723,8 @@ VERDICT-CHOICES, CATALOG, and CHOICES describe the current step."
                                   ('command (member (cadr req) invoked-commands))
                                   ('key (member (cadr req) invoked-keys))))))
               (push req completed-requirements)
+              (when (nth 2 req)
+                (cl-pushnew req satisfied-requirements :test #'equal))
               (push (format "Prerequisite complete from UI/event evidence: %S" req)
                     history)
               (llm-test--log "[Prerequisite complete] %S" req)
