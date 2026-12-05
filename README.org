@@ -14,7 +14,7 @@ test infrastructure.
 2. ~llm-test~ parses these YAML files and registers an ERT test for each spec.
 3. When a test runs, a fresh Emacs process (~emacs -Q~) is launched as a daemon.
 4. An LLM agent interprets the test description, drives the fresh Emacs via
-   tool calls (eval elisp, send keys, inspect buffers, etc.), and determines
+   user actions (run commands, send keys, type text, etc.), and determines
    whether the test passes or fails.
 
 ** The Agent Loop
@@ -24,22 +24,61 @@ description to the LLM as a chat prompt with a set of tools.  The LLM responds
 with tool calls, which ~llm-test~ executes and returns the results.  This
 continues in an async loop -- each iteration is one LLM request/response round
 trip -- until the agent calls ~pass-test~ or ~fail-test~, or the iteration limit
-(~llm-test-max-iterations~, default 80) is reached.
+(~llm-test-max-iterations~, default 100) is reached.
+
+** Optional Decision Agent
+
+To drive tests faster and more cheaply with a decision model, set
+~llm-test-decision-provider~ (or ~LLM_TEST_DECISION_PROVIDER_ELISP~) to a
+provider supporting ~llm-decide~, alongside a planner/chat provider
+(~llm-test-planner-provider~ / ~LLM_TEST_PLANNER_PROVIDER_ELISP~, falling back
+to ~llm-test-provider~ / ~LLM_TEST_PROVIDER_ELISP~) that advertises
+~json-response~.  For example:
+
+#+begin_src sh
+export LLM_TEST_DECISION_PROVIDER_ELISP='(progn (require (quote llm-typesafe)) (make-llm-typesafe :key (getenv "TYPESAFE_KEY")))'
+#+end_src
+
+When a decision provider is configured:
+
+1. *Planning*: Before execution, the planner inspects native documentation for
+   modes referenced in the YAML and produces ordered stages (goals, suggested
+   user actions, verbatim command/key requirements, and assertions citing the
+   original YAML lines) using JSON Schema.  No Lisp evaluation actions are
+   permitted.
+2. *Adaptive execution*: On each step, the decision model observes the current
+   frame and recorded history, chooses from suggested actions plus native
+   keybindings and visible windows from the current UI, and checks whether
+   active prompts or selections are ready to confirm before accepting them.
+3. *Verification & recovery*: Assertions are evaluated only after required work
+   completes, using separate support and contradiction judgments on visible UI
+   evidence.  When needed runtime values or operations are missing from the
+   catalog, or when execution stalls, the agent can ask the planner for a
+   tool-free catalog extension or progress review without modifying assertions.
+   Unrecoverable failures can hand off to the regular chat agent when
+   ~llm-test-provider~ is available.
+
+The decision step budget is controlled by ~llm-test-decision-max-actions~
+(default 40).  Use ~LLM_TEST_DEBUG=file~ to record the generated plan, every
+decision and confidence, executed actions, and frame snapshots; set ~llm-log~
+to ~t~ to inspect raw provider calls in ~*llm log*~.
 
 ** Available Tools
 
+Chat agents, including decision fallbacks, use only user actions. There is no
+~eval-elisp~ tool. Supply required programmatic setup in ~:init-forms~ when
+registering tests, before the agent runs.
+
 On each iteration the agent may call any of these tools:
 
-- *eval-elisp* -- Evaluate arbitrary Emacs Lisp in the test subprocess and
-  return the printed result.  Used for programmatic setup, state inspection, and
-  anything that doesn't require simulating user input.
 - *send-keys* -- Queue a key sequence (in Emacs ~kbd~ notation, e.g. ~C-x C-f~,
   ~M-x~, ~RET~) into the test Emacs as if typed by a user.  This is
   non-blocking: it schedules the keys via ~unread-command-events~ and returns
   immediately.
 - *type-text* -- Type literal text into the current buffer at point.  Use this
   for entering sentences, paragraphs, or any strings where spaces and special
-  characters should be preserved exactly as-is.
+  characters should be preserved exactly as-is. Minibuffer text is pasted with
+  native yank so completion keybindings cannot reinterpret literal spaces.
 - *run-command* -- Run an Emacs interactive command by name (e.g.
   ~run-command "save-buffer"~).  This is more reliable than typing ~M-x~ via
   ~send-keys~ since it avoids minibuffer completion issues.
@@ -69,16 +108,34 @@ The frame state JSON has this structure:
       "number": 0,
       "buffer": "<buffer name>",
       "mode": "<major mode>",
-      "point": 1,
+      "read-only": false,
+      "minor-modes": ["<active minor mode>"],
+      "point-min": 1,
+      "point-max": 42,
+      "visible-start": 1,
+      "visible-end": 42,
+      "display-transformed": false,
+      "highlights": [{"face": "<face>", "text": "<text>"}],
       "lines": ["<visual line 1>", "<visual line 2>"],
+      "point": 1,
+      "point-line": 1,
+      "point-column": 0,
+      "point-line-text": "<text of line at point>",
       "header-line": "<header line text>"
     }
   ],
+  "input-request": null,
+  "selection-active": false,
+  "selection-controls": {},
   "minibuffer": {
     "active": false,
     "prompt": "<prompt text>",
-    "input": "<input so far>"
+    "input": "<input so far>",
+    "point-index": 0,
+    "input-length": 0,
+    "display": "<rendered minibuffer text>"
   },
+  "isearch-active": false,
   "message": "<echo area message>"
 }
 #+end_src
@@ -87,20 +144,25 @@ The top-level ~selected-window~ indicates which window currently has focus (by
 number and buffer name).  Keys and commands act on this window.
 
 Each window's ~lines~ field is an array of strings representing the visible
-visual lines on screen (between ~window-start~ and ~window-end~), like a human
-looking at the Emacs frame.  If a long line is wrapped, it appears as multiple
-entries.  The ~header-line~ field is only present when the window has a header
-line (e.g. for column names or navigation breadcrumbs).
+visual lines on screen (between ~visible-start~ and ~visible-end~), like a
+human looking at the Emacs frame.  A trailing ~\n~ denotes a hard newline;
+entries without ~\n~ are visually wrapped lines.  The ~header-line~ field is
+only present when the window has a header line (e.g. for column names or
+navigation breadcrumbs).
 
 When the minibuffer is active (e.g. after ~M-x~ or a ~completing-read~ prompt),
-the ~minibuffer~ object includes ~prompt~ and ~input~ fields showing the prompt
-text and any input entered so far.
+the ~minibuffer~ object includes ~prompt~, ~input~, ~point-index~,
+~input-length~, and ~display~ fields showing the prompt text and current input.
+Single-key echo-area prompts (e.g. ~y-or-n-p~) appear in ~input-request~, and
+active overriding selection keymaps appear in ~selection-active~ and
+~selection-controls~.
 
 The ~message~ field contains the current echo-area message, if any.  Messages
 often contain hints such as available keybindings or status updates.
 
-The agent can also use ~eval-elisp~ to query any programmatic state -- variable
-values, overlays, text properties, etc.
+The agent judges the supplied frame observations. Programmatic initialization
+belongs in ~:init-forms~, supplied before execution; runtime chat has no Lisp
+evaluation tool.
 
 * Debugging
 
@@ -112,6 +174,11 @@ To see what the agent is doing, set ~llm-test-debug~ or the
 - ~'file~ (or ~LLM_TEST_DEBUG=file~): Log detailed tool calls, results, and
   the agent's full state at every turn to a temporary file.  The path
   to the file will be printed at the start of the test.
+
+For the decision agent, this log also shows the generated stage plan, each
+decision and confidence, the exact selected action, and the frame before and
+after each action.  It records catalog extensions, progress reviews, and any
+chat handoff.
 
 * YAML Test Format
 
@@ -183,13 +250,13 @@ If no provider is configured by any of these methods, the registered
 
 * Testing Your Own Package
 
-When testing a package that isn't installed system-wide, pass ~:load-path~ to
-make it available in the test Emacs subprocess, and ~:init-forms~ for any
+When testing a package that isn't installed system-wide, pass ~:extra-load-path~
+to make it available in the test Emacs subprocess, and ~:init-forms~ for any
 startup code (e.g., requiring packages, configuring variables):
 
 #+begin_src emacs-lisp
 (llm-test-register-tests "path/to/testscripts/"
-  :load-path '("/path/to/my-package" "/path/to/its/dependencies")
+  :extra-load-path '("/path/to/my-package" "/path/to/its/dependencies")
   :init-forms '((require 'my-package)
                 (setq my-variable "value")))
 #+end_src
@@ -213,3 +280,27 @@ The quality of the model you run affects how detailed you have to be in the inst
 Emacs workflows that involve very interactive elements are going to be difficult to test (but not impossible, hopefully).
 
 If you are doing agentic coding, I recommend writing these tests by hand.  They are essentially just prompts anyway, and agents often resort to instructing the agent to run elisp command, which isn't really in the spirit of testing in the way users are using emacs.
+
+* Quality experiments
+
+The real-provider harness under ~quality/~ retains per-run agent traces,
+~llm-log~ conversations, and independent postcondition results under
+~quality/runs/~ (ignored by Git).  Exploration fixtures under ~quality/~ are
+loaded through startup init-forms; this setup never supplies hidden runtime
+values to the models.  The independent checks measure correctness; they never
+drive the agent.
+
+Create a private JSON credentials file outside the repository with ~openrouter~
+and ~typesafe~ keys, then run:
+
+#+begin_src sh
+python3 quality/run.py trial --model google/gemma-4-31b-it \
+  --credentials /path/to/private-credentials.json --llm-directory /path/to/llm
+#+end_src
+
+Use ~--repeats~ for repeated measurements, ~--case~ for a focused scenario
+(1--11 original workflows, 12--13 exploration, 14--16 built-in Emacs workflows), ~--routing latency~ to compare
+provider routing, and ~--reasoning~ to compare thinking with the same model.
+Each scenario starts a fresh Emacs.  The harness limits a run to 150 seconds,
+counts timeouts as failures, and cleans up its test daemon.  Logs contain test
+text and provider responses: inspect them before sharing.

@@ -1,0 +1,12 @@
+group: interactive editing
+setup: |
+  Create a new empty buffer named "replace-practice" and enable text-mode.
+tests:
+  - description: |
+      Type exactly "red green red yellow red".
+      Go to the beginning of the buffer and run query-replace.
+      Enter "red" as the text to replace and "blue" as the replacement,
+      confirming each minibuffer prompt. At the interactive replacement
+      question, choose to replace all remaining matches.
+      Verify that the buffer contains exactly "blue green blue yellow blue"
+      and the minibuffer is closed.
