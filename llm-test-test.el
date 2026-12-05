@@ -1285,6 +1285,103 @@ function concatenates them into a single string."
     (should (seq-find (lambda (tool)
 			(equal (llm-tool-name tool) "run-command")) tools))))
 
+(ert-deftest llm-test-wrap-tool-fn-preserves-full-frame-state ()
+  "Tool wrapping truncates raw tool output without cutting off Frame state JSON."
+  (let* ((llm-test-max-tool-result-length 20)
+         (long-frame (concat "{\"windows\":[],\"pad\":\"" (make-string 80 ?x)
+                             "\",\"minibuffer\":{\"active\":true}}"))
+         (wrapped (llm-test--wrap-tool-fn
+                   "test-tool"
+                   (lambda (cb) (funcall cb (make-string 50 ?a)))
+                   'emacs))
+         (received nil))
+    (cl-letf (((symbol-function 'llm-test--capture-frame-state-async)
+               (lambda (_) (futur-done long-frame))))
+      (funcall wrapped (lambda (res) (setq received res)))
+      (let ((deadline (+ (float-time) 2.0)))
+        (while (and (not received) (< (float-time) deadline))
+          (sit-for 0.05))))
+    (should (string-match-p "\\[truncated\\]" received))
+    (should (string-suffix-p (concat "Frame state:\n" long-frame) received))))
+
+(ert-deftest llm-test-run-test-async-nudges-when-no-tool-called ()
+  "When the LLM replies with text and no tool calls, nudge it with a user turn."
+  (let* ((prompt (llm-make-chat-prompt "Run the test"))
+         (calls 0)
+         (seen-roles nil)
+         (final nil))
+    (cl-letf (((symbol-function 'llm-chat-async)
+               (lambda (_provider p on-success _on-error &optional _multi)
+                 (cl-incf calls)
+                 (push (llm-chat-prompt-interaction-role
+                        (car (last (llm-chat-prompt-interactions p))))
+                       seen-roles)
+                 (if (= calls 1)
+                     (progn
+                       (llm-chat-prompt-append-response p "Looks done." 'assistant)
+                       (funcall on-success '(:text "Looks done.")))
+                   (funcall on-success
+                            '(:tool-results (("pass-test" . "PASS: ok"))))))))
+      (llm-test--run-test-async nil prompt 1 (list nil)
+                                (lambda (res) (setq final res))))
+    (should (= calls 2))
+    (should (equal (nreverse seen-roles) '(user user)))
+    (should (llm-test-result-passed-p final))))
+
+(ert-deftest llm-test-type-text-uses-atomic-change-group ()
+  "Chat tool `type-text' groups long buffer insertions into one undo step."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (let* ((tools (llm-test--make-tools info (list nil)))
+               (type-tool (seq-find (lambda (tool)
+                                      (equal (llm-tool-name tool) "type-text"))
+                                    tools))
+               (done nil))
+          (llm-test--eval-in-emacs
+           info "(progn (switch-to-buffer \"undo-chat\") (text-mode))")
+          (funcall (llm-tool-function type-tool)
+                   (lambda (_) (setq done t))
+                   "This sentence is longer than twenty characters for undo.")
+          (let ((deadline (+ (float-time) 5.0)))
+            (while (and (not done) (< (float-time) deadline))
+              (accept-process-output nil 0.05)))
+          (should done)
+          (llm-test--eval-in-emacs
+           info "(with-current-buffer \"undo-chat\" (call-interactively 'undo))")
+          (should (equal "\"\""
+                         (llm-test--eval-in-emacs
+                          info "(with-current-buffer \"undo-chat\" (buffer-string))"))))
+      (llm-test--stop-emacs info))))
+
+(ert-deftest llm-test-paste-minibuffer-text-handles-ido-mode ()
+  "Pasting text into an active `ido-mode' minibuffer narrows matches cleanly."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (progn
+          (llm-test--eval-in-emacs
+           info "(progn
+                   (get-buffer-create \"orchard-alpha\")
+                   (get-buffer-create \"orchard-beta\")
+                   (switch-to-buffer \"orchard-beta\")
+                   (ido-mode 1)
+                   (run-at-time 0 nil (lambda () (call-interactively 'ido-switch-buffer))))")
+          (sleep-for 0.3)
+          (llm-test--eval-in-emacs
+           info "(llm-test--paste-minibuffer-text \"alpha\")")
+          (sleep-for 0.2)
+          (let ((contents (llm-test--eval-in-emacs
+                           info "(with-current-buffer (window-buffer (active-minibuffer-window))
+                                   (minibuffer-contents-no-properties))")))
+            (should (string-match-p "orchard-alpha" contents))
+            (should-not (string-match-p "No match" contents)))
+          (llm-test--eval-in-emacs
+           info "(setq unread-command-events (listify-key-sequence (kbd \"RET\")))")
+          (sleep-for 0.2)
+          (should (equal "\"orchard-alpha\""
+                         (llm-test--eval-in-emacs
+                          info "(buffer-name (window-buffer (selected-window)))"))))
+      (llm-test--stop-emacs info))))
+
 (ert-deftest llm-test-suggestions-accumulate ()
   "The suggest-improvement tool should accumulate suggestions."
   (let* ((suggestions (list nil))

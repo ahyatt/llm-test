@@ -275,18 +275,32 @@ The YAML should contain a single group document with keys:
 (defun llm-test--paste-minibuffer-text (text)
   (unless (active-minibuffer-window)
     (error \"No active minibuffer\"))
-  (unless (eq (key-binding (vector 25)) 'yank)
-    (error \"The current minibuffer does not provide the normal paste binding\"))
-  (let* ((kill-ring (list text))
-         (kill-ring-yank-pointer kill-ring)
-         (interprogram-paste-function nil)
-         (interprogram-cut-function nil))
-    (execute-kbd-macro (vector 25)))
-  (when (and (active-minibuffer-window)
-             (bound-and-true-p icomplete-mode)
-             (fboundp 'icomplete-exhibit))
-    (with-current-buffer (window-buffer (active-minibuffer-window))
+  (with-current-buffer (window-buffer (active-minibuffer-window))
+    (unless (eq (key-binding (vector 25)) 'yank)
+      (error \"The current minibuffer does not provide the normal paste binding\"))
+    (when (and (fboundp 'ido-active) (ido-active) (fboundp 'ido-tidy))
+      (ido-tidy))
+    (let* ((kill-ring (list text))
+           (kill-ring-yank-pointer kill-ring)
+           (interprogram-paste-function nil)
+           (interprogram-cut-function nil))
+      (execute-kbd-macro (vector 25)))
+    (when (and (active-minibuffer-window)
+               (bound-and-true-p icomplete-mode)
+               (fboundp 'icomplete-exhibit))
       (icomplete-exhibit))))
+
+(defun llm-test--type-buffer-text (text)
+  (undo-boundary)
+  (let ((before buffer-undo-list))
+    (atomic-change-group (execute-kbd-macro text))
+    (when (listp buffer-undo-list)
+      (let (head (cur buffer-undo-list))
+        (while (and cur (not (eq cur before)))
+          (when (car cur) (push (car cur) head))
+          (setq cur (cdr cur)))
+        (setq buffer-undo-list (nconc (nreverse head) before))))
+    (undo-boundary)))
 
 (defun llm-test--plain-string (value)
   (cond
@@ -903,28 +917,28 @@ The returned wrapper is also async (takes callback as first arg)."
       (llm-test--log "[Tool Call: %s]\n  Args: %S" name args)
       (apply fn
              (lambda (raw-result)
-               (llm-test--log "[Tool Result: %s (%.1fs)]\n  Result: %s"
-                              name
-                              (- (float-time) start-time)
-                              (truncate-string-to-width
-                               (format "%s" raw-result) 500))
-               (futur-bind
-                (llm-test--capture-frame-state-async emacs-info)
-                (lambda (frame-state)
-                  (let* ((pretty-state (llm-test--pretty-json frame-state))
-                         (result
-                          (llm-test--truncate-result
-                           (format "%s\n\nFrame state:\n%s"
-                                   raw-result frame-state))))
-                    (llm-test--log "[Frame State after %s]\n%s"
-                                   name pretty-state)
-                    (funcall callback result)
-                    (futur-done nil)))
-                (lambda (err)
-                  (llm-test--log "[Frame State FAILED for %s]: %S"
-                                 name err)
-                  (funcall callback raw-result)
-                  (futur-done nil))))
+               (let ((truncated (llm-test--truncate-result raw-result)))
+                 (llm-test--log "[Tool Result: %s (%.1fs)]\n  Result: %s"
+                                name
+                                (- (float-time) start-time)
+                                (truncate-string-to-width
+                                 (format "%s" raw-result) 500))
+                 (futur-bind
+                  (llm-test--capture-frame-state-async emacs-info)
+                  (lambda (frame-state)
+                    (let* ((pretty-state (llm-test--pretty-json frame-state))
+                           (result
+                            (format "%s\n\nFrame state:\n%s"
+                                    truncated frame-state)))
+                      (llm-test--log "[Frame State after %s]\n%s"
+                                     name pretty-state)
+                      (funcall callback result)
+                      (futur-done nil)))
+                  (lambda (err)
+                    (llm-test--log "[Frame State FAILED for %s]: %S"
+                                   name err)
+                    (funcall callback truncated)
+                    (futur-done nil)))))
              args))))
 
 (defconst llm-test--reserved-key-names
@@ -989,7 +1003,7 @@ improvement suggestions from the agent."
                   (format "(with-current-buffer (window-buffer (selected-window))
                              (if (active-minibuffer-window)
                                  (llm-test--paste-minibuffer-text %S)
-                               (execute-kbd-macro %S))
+                               (llm-test--type-buffer-text %S))
                              \"Text inserted\")" text text))
                  (lambda (result)
                    (funcall callback result)
@@ -1255,6 +1269,8 @@ and RET.
   * Switch windows: send-keys \"C-x o\" cycles between visible windows.
   * Go to beginning/end of buffer: send-keys \"M-<\" or \"M->\".
   * Move by line: send-keys \"C-n\" (next) or \"C-p\" (previous).
+  * Set a variable: run-command \"set-variable\" (it reads a Lisp expression, \
+so enter string values quoted, e.g. \"\\\"foo\\\"\").
   * Always check \"selected-window\" at the top of the frame state to know \
 which window has focus.  If a command opened a popup or result buffer that \
 stole focus, switch back to the buffer you need before continuing.
@@ -2057,16 +2073,7 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
         (format "(if (active-minibuffer-window)
                      (error \"Wrong input context\")
                    (with-current-buffer (window-buffer (selected-window))
-                     (undo-boundary)
-                     (let ((before buffer-undo-list))
-                       (atomic-change-group (execute-kbd-macro %S))
-                       (when (listp buffer-undo-list)
-                         (let (head (cur buffer-undo-list))
-                           (while (and cur (not (eq cur before)))
-                             (when (car cur) (push (car cur) head))
-                             (setq cur (cdr cur)))
-                           (setq buffer-undo-list (nconc (nreverse head) before))))
-                       (undo-boundary)))
+                     (llm-test--type-buffer-text %S))
                    \"Text entered\")"
                 value)))
       ('minibuffer-input
@@ -3023,10 +3030,10 @@ iteration limit."
              (llm-test--log "[Tool Results Summary]\n  %s"
                             (mapconcat (lambda (tr) (format "%s" (car tr)))
                                        tool-results ", ")))
-           (let* (;; TODO: The tool identifier may come back as strings or symbols.  The
-                  ;; underlying cause of this needs to be fixed.
-                  (pass-result (assoc-default "pass-test" tool-results))
-                  (fail-result (assoc-default "fail-test" tool-results)))
+           (let* ((pass-result (or (assoc-default "pass-test" tool-results)
+                                   (assoc-default 'pass-test tool-results)))
+                  (fail-result (or (assoc-default "fail-test" tool-results)
+                                   (assoc-default 'fail-test tool-results))))
              (cond
               (pass-result
                (llm-test--log "\n========== PASS ==========\n  %s" pass-result)
@@ -3039,6 +3046,11 @@ iteration limit."
                         (make-llm-test-result :passed-p nil :reason fail-result
                                               :suggestions (cdr suggestions))))
               (t
+               (unless tool-results
+                 (llm-chat-prompt-append-response
+                  prompt
+                  "Continue executing the test using tools, or call pass-test or fail-test now."
+                  'user))
                (llm-test--run-test-async provider prompt (1+ iteration)
                                          suggestions callback))))))
        (lambda (_ err)
