@@ -51,4 +51,5 @@ jobs:
       - name: Test
         env:
           LLM_TEST_PROVIDER_ELISP: ${{ secrets.LLM_TEST_PROVIDER_ELISP }}
+          LLM_TEST_DECISION_PROVIDER_ELISP: ${{ secrets.LLM_TEST_DECISION_PROVIDER_ELISP }}
         run: eldev test
