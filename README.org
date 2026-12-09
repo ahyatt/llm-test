@@ -275,7 +275,16 @@ This project is in early development, and may go through significant changes, bu
 
 * Advice
 
-The quality of the model you run affects how detailed you have to be in the instructions.  Unless you put =llm-test= in an continuous integration, it probably is worth having a good model, such as Claude Sonnet.  However, even much cheaper models can do a good job, as long as the instructions are clear.
+You need a reasonably capable LLM (such as Claude Sonnet or a comparable
+model) for reliable results, including in continuous integration.  Because
+=llm-test= drives Emacs strictly through interactive UI actions and frame-state
+observations, smaller or weaker models tend to skip setup steps, misread UI
+state, or get stuck in loops even when the test instructions are clear.  If
+speed or cost is a concern (for example in CI), pair a strong planner/chat
+model with the optional decision agent (~llm-test-decision-provider~): the
+planner only runs once per test to build the stage plan (and occasionally to
+recover), while the decision model handles fast, inexpensive step-by-step
+execution.
 
 Emacs workflows that involve very interactive elements are going to be difficult to test (but not impossible, hopefully).
 
