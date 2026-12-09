@@ -86,6 +86,11 @@ When nil, use the regular test chat provider.  Command-line tests may set
   :type 'integer
   :group 'llm-test)
 
+(defcustom llm-test-planner-timeout 90
+  "Timeout in seconds for synchronous planner, extension, and review calls."
+  :type 'integer
+  :group 'llm-test)
+
 (defvar llm-test--decision-min-confidence 0.35
   "Minimum confidence for decision verdicts and prerequisite judgments.")
 
@@ -1327,8 +1332,9 @@ suggest-improvement to record it.  This is independent of pass/fail."
 (defun llm-test--chat-json-sync (provider prompt label &optional timeout)
   "Call PROVIDER synchronously with PROMPT and return parsed JSON.
 LABEL names the operation in logs and error messages.
-TIMEOUT defaults to 45 seconds."
+TIMEOUT defaults to `llm-test-planner-timeout'."
   (let ((llm-warn-on-nonfree nil)
+        (effective-timeout (or timeout llm-test-planner-timeout))
         (response nil) (failure nil) (finished nil)
         (request nil))
     (setq request
@@ -1338,12 +1344,12 @@ TIMEOUT defaults to 45 seconds."
            (lambda (type message)
              (setq failure (format "%s: %s" type message)
                    finished t))))
-    (let ((deadline (+ (float-time) (or timeout 45))))
+    (let ((deadline (+ (float-time) effective-timeout)))
       (while (and (not finished) (< (float-time) deadline))
         (sit-for 0.1)))
     (unless finished
       (llm-cancel-request request)
-      (error "%s timed out after %d seconds" label (or timeout 45)))
+      (error "%s timed out after %d seconds" label effective-timeout))
     (when failure
       (error "%s failed: %s" label failure))
     (unless (stringp response)
