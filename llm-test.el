@@ -91,17 +91,6 @@ When nil, use the regular test chat provider.  Command-line tests may set
   :type 'integer
   :group 'llm-test)
 
-(defcustom llm-test-reasoning 'light
-  "Reasoning effort passed to `llm-make-chat-prompt' for chat and planner calls.
-Valid values follow `llm-make-chat-prompt': nil (provider default),
-`none', `light', `medium', or `maximum'."
-  :type '(choice (const :tag "Provider default" nil)
-                 (const :tag "None" none)
-                 (const :tag "Light" light)
-                 (const :tag "Medium" medium)
-                 (const :tag "Maximum" maximum))
-  :group 'llm-test)
-
 (defvar llm-test--decision-min-confidence 0.35
   "Minimum confidence for decision verdicts and prerequisite judgments.")
 
@@ -1922,7 +1911,7 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
                    (or (plist-get reference :docs) ""))
            :context llm-test--planning-instructions
            :response-format schema
-           :reasoning llm-test-reasoning))
+           :temperature 0))
          (object (llm-test--chat-json-sync provider prompt "Planner"))
          (plan (llm-test--parse-stage-plan object)))
     ;; Drop invalid initial route proposals rather than rejecting faithful goals.
@@ -2231,7 +2220,7 @@ Reuses cached REFERENCE when supplied instead of rescanning Emacs."
             "typing the replacement. Never change assertions or propose eval, "
             "file-loading, or shell commands.")
            :response-format llm-test--action-extension-schema
-           :reasoning llm-test-reasoning))
+           :temperature 0))
          (_ (llm-test--log "[Catalog extension request]\n%s" full-context))
          (object (llm-test--chat-json-sync provider prompt "Catalog extension"))
          (items (alist-get "actions" object nil nil #'string=)))
@@ -2282,7 +2271,7 @@ Reuses cached REFERENCE when supplied."
             "or propose eval/load/shell commands. Completed prompts need not remain "
             "visible when recorded actions and UI show completion.")
            :response-format schema
-           :reasoning llm-test-reasoning))
+           :temperature 0))
          (_ (llm-test--log "[Progress review request]\n%s" full-context))
          (object (llm-test--chat-json-sync provider prompt "Progress review"))
          (status (alist-get "status" object nil nil #'string=))
@@ -3100,7 +3089,6 @@ so that Emacs remains responsive."
                    (llm-make-chat-prompt
                     user-message
                     :context llm-test--system-prompt
-                    :reasoning llm-test-reasoning
                     :tools tools)))
          (llm-test--decision-history nil)
          (llm-test-planner-provider
