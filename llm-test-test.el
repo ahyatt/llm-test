@@ -1277,7 +1277,7 @@ function concatenates them into a single string."
       (llm-test--stop-emacs info))))
 
 (ert-deftest llm-test-chat-tools-exclude-elisp ()
-  "Neither direct chat nor fallback chat can request Lisp evaluation."
+  "Chat tools cannot request Lisp evaluation."
   (let ((tools (llm-test--make-tools nil (list nil))))
     (should-not (seq-find (lambda (tool)
                             (equal (llm-tool-name tool) "eval-elisp"))
@@ -1470,6 +1470,197 @@ function concatenates them into a single string."
                                       :suggestions '("fix this"))))
     ;; Should not error.
     (llm-test--report-result result)))
+
+(ert-deftest llm-test-planner-retries-with-previous-draft-and-defect ()
+  "Planner retries in-conversation with its raw draft and exact defect."
+  (let* ((bad-draft
+          "{\"instructions\":\"Edit\",\"stages\":[{\"goal\":\"Done\",\"actions\":[{\"kind\":\"command\",\"value\":\"text-mode\",\"description\":\"Enable text-mode\",\"optional\":false,\"context\":\"buffer\"}],\"checks\":[],\"requirements\":[]}]}")
+         (good-draft
+          "{\"instructions\":\"Edit\",\"stages\":[{\"goal\":\"Done\",\"actions\":[{\"kind\":\"command\",\"value\":\"text-mode\",\"description\":\"Enable text-mode\",\"optional\":false,\"context\":\"buffer\"}],\"checks\":[{\"text\":\"Result visible\",\"source\":[\"test-1\"]}],\"requirements\":[]}]}")
+         (calls 0)
+         (retry-interactions nil))
+    (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+              ((symbol-function 'llm-chat-async)
+               (lambda (_provider prompt success _error &rest _)
+                 (cl-incf calls)
+                 (if (= calls 1)
+                     (funcall success bad-draft)
+                   (setq retry-interactions
+                         (mapcar (lambda (i)
+                                   (cons (llm-chat-prompt-interaction-role i)
+                                         (llm-chat-prompt-interaction-content i)))
+                                 (llm-chat-prompt-interactions prompt)))
+                   (funcall success good-draft))
+                 nil)))
+      (let ((plan (llm-test--plan-decision-actions
+                   nil "Enable text-mode." "Verify result visible.")))
+        (should (= calls 2))
+        (should (= (length retry-interactions) 3))
+        (should (eq (car (nth 0 retry-interactions)) 'user))
+        (should (equal (nth 1 retry-interactions) (cons 'assistant bad-draft)))
+        (should (eq (car (nth 2 retry-interactions)) 'user))
+        (should (string-match-p "at least one verification check"
+                                (cdr (nth 2 retry-interactions))))
+        (should (equal (plist-get plan :instructions) "Edit"))))))
+
+(ert-deftest llm-test-planner-retries-after-audit-failure-with-context ()
+  "Planner audit failure feeds back into the same multi-turn conversation."
+  (let* ((draft-1
+          "{\"instructions\":\"Draft 1\",\"stages\":[{\"goal\":\"Done\",\"actions\":[],\"checks\":[{\"text\":\"Result\",\"source\":[\"test-1\"]}],\"requirements\":[]}]}")
+         (draft-2
+          "{\"instructions\":\"Draft 2\",\"stages\":[{\"goal\":\"Done\",\"actions\":[{\"kind\":\"buffer-input\",\"value\":\"ok\",\"description\":\"Type ok\",\"optional\":false,\"context\":\"buffer\"}],\"checks\":[{\"text\":\"Result\",\"source\":[\"test-1\"]}],\"requirements\":[]}]}")
+         (calls 0)
+         (audit-calls 0)
+         (retry-interactions nil))
+    (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+              ((symbol-function 'llm-chat-async)
+               (lambda (_provider prompt success _error &rest _)
+                 (cl-incf calls)
+                 (if (= calls 1)
+                     (funcall success draft-1)
+                   (setq retry-interactions
+                         (mapcar (lambda (i)
+                                   (cons (llm-chat-prompt-interaction-role i)
+                                         (llm-chat-prompt-interaction-content i)))
+                                 (llm-chat-prompt-interactions prompt)))
+                   (funcall success draft-2))
+                 nil))
+              ((symbol-function 'llm-test--audit-action-plan)
+               (lambda (_provider _setup _test _plan)
+                 (cl-incf audit-calls)
+                 (when (= audit-calls 1)
+                   "coverage: Include every required setup step, operation, prompt confirmation, and assertion"))))
+      (let ((plan (llm-test--plan-decision-actions
+                   nil "" "Type ok and verify result." nil 'audit-provider)))
+        (should (= calls 2))
+        (should (= audit-calls 2))
+        (should (equal (nth 1 retry-interactions) (cons 'assistant draft-1)))
+        (should (string-match-p "Plan audit failed: coverage:"
+                                (cdr (nth 2 retry-interactions))))
+        (should (equal (plist-get plan :instructions) "Draft 2"))))))
+
+(ert-deftest llm-test-catalog-extension-retries-with-rejection-reasons ()
+  "Catalog extension retries with the exact reasons previous proposals failed."
+  (let* ((bad-reply
+          "{\"actions\":[{\"kind\":\"command\",\"value\":\"no-such-cmd\",\"description\":\"Bad\",\"context\":\"buffer\"}]}")
+         (good-reply
+          "{\"actions\":[{\"kind\":\"command\",\"value\":\"text-mode\",\"description\":\"Enable text-mode\",\"context\":\"buffer\"}]}")
+         (calls 0)
+         (retry-interactions nil))
+    (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+              ((symbol-function 'llm-chat-async)
+               (lambda (_provider prompt success _error &rest _)
+                 (cl-incf calls)
+                 (if (= calls 1)
+                     (funcall success bad-reply)
+                   (setq retry-interactions
+                         (mapcar (lambda (i)
+                                   (cons (llm-chat-prompt-interaction-role i)
+                                         (llm-chat-prompt-interaction-content i)))
+                                 (llm-chat-prompt-interactions prompt)))
+                   (funcall success good-reply))
+                 nil)))
+      (let ((actions (llm-test--extend-decision-catalog
+                      nil nil "Context" '(:commands ("text-mode") :docs ""))))
+        (should (= calls 2))
+        (should (= (length actions) 1))
+        (should (eq (llm-test--action-value (car actions)) 'text-mode))
+        (should (equal (nth 1 retry-interactions) (cons 'assistant bad-reply)))
+        (should (string-match-p "Unknown command: no-such-cmd"
+                                (cdr (nth 2 retry-interactions))))))))
+
+(ert-deftest llm-test-progress-review-retries-with-contract-feedback ()
+  "Progress review retries in-conversation when a contract rule is violated."
+  (let* ((bad-reply
+          "{\"status\":\"complete-prerequisite\",\"evidence\":\"Done\",\"actions\":[]}")
+         (good-reply
+          "{\"status\":\"reconsider\",\"evidence\":\"Work complete\",\"actions\":[]}")
+         (calls 0)
+         (retry-interactions nil))
+    (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+              ((symbol-function 'llm-chat-async)
+               (lambda (_provider prompt success _error &rest _)
+                 (cl-incf calls)
+                 (if (= calls 1)
+                     (funcall success bad-reply)
+                   (setq retry-interactions
+                         (mapcar (lambda (i)
+                                   (cons (llm-chat-prompt-interaction-role i)
+                                         (llm-chat-prompt-interaction-content i)))
+                                 (llm-chat-prompt-interactions prompt)))
+                   (funcall success good-reply))
+                 nil)))
+      (let ((review (llm-test--review-decision-progress
+                     nil nil "Context" nil '(:commands () :docs ""))))
+        (should (= calls 2))
+        (should (eq (plist-get review :status) 'reconsider))
+        (should (equal (nth 1 retry-interactions) (cons 'assistant bad-reply)))
+        (should (string-match-p "complete-prerequisite"
+                                (cdr (nth 2 retry-interactions))))))))
+
+(ert-deftest llm-test-json-retry-handles-transient-transport-error ()
+  "Transient transport error retries once without mutating prompt history."
+  (let ((calls 0)
+        (second-turn-count nil))
+    (cl-letf (((symbol-function 'llm-chat-async)
+               (lambda (_provider prompt success err-cb &rest _)
+                 (cl-incf calls)
+                 (if (= calls 1)
+                     (funcall err-cb 'network "temporary 502")
+                   (setq second-turn-count
+                         (length (llm-chat-prompt-interactions prompt)))
+                   (funcall success "{\"ok\":true}"))
+                 nil)))
+      (let* ((prompt (llm-make-chat-prompt "Initial request"))
+             (result (llm-test--chat-json-with-retry
+                      nil prompt "Test"
+                      (lambda (obj) (alist-get "ok" obj nil nil #'string=)))))
+        (should (= calls 2))
+        (should (= second-turn-count 1))
+        (should (eq result t)))))
+  ;; Consecutive transport errors stop after 1 retry (2 total calls).
+  (let ((calls 0))
+    (cl-letf (((symbol-function 'llm-chat-async)
+               (lambda (_provider _prompt _success err-cb &rest _)
+                 (cl-incf calls)
+                 (funcall err-cb 'network "persistent 502")
+                 nil)))
+      (let ((prompt (llm-make-chat-prompt "Initial request")))
+        (should-error
+         (llm-test--chat-json-with-retry nil prompt "Test" #'identity))
+        (should (= calls 2))))))
+
+(ert-deftest llm-test-defer-confirmation-context-and-empty-alternatives ()
+  "Confirmation deferral supplies rejection context and guards empty choices."
+  (let* ((frame '((minibuffer . ((active . t) (prompt . "Name: ") (input . "bad")))
+                  (selection-active . nil)))
+         (catalog (list (make-llm-test--action :kind 'key :value "RET"
+                                               :description "Confirm"
+                                               :context "minibuffer")
+                        (make-llm-test--action :kind 'key :value "C-g"
+                                               :description "Cancel"
+                                               :context "minibuffer")))
+         (choices '((a0 . "Confirm") (a1 . "Cancel")))
+         (captured-context nil))
+    (cl-letf (((symbol-function 'llm-decide)
+               (lambda (_provider _questions context)
+                 (setq captured-context context)
+                 `((action . ,(make-llm-decision-choice :choice 'a1 :confidence 0.8))))))
+      (let ((res (llm-test--defer-confirmation
+                  nil frame catalog choices "Base context"
+                  (make-llm-decision-bool :confidence 0.15))))
+        (should (equal res '(a1 . 0.8)))
+        (should (string-match-p "Confirmation deferred" captured-context))
+        (should (string-match-p "0.15" captured-context))))
+    ;; When no non-confirming alternatives remain, do not invoke llm-decide.
+    (let ((called nil))
+      (cl-letf (((symbol-function 'llm-decide)
+                 (lambda (&rest _) (setq called t) nil)))
+        (should (equal (llm-test--defer-confirmation
+                        nil frame (list (car catalog)) '((a0 . "Confirm"))
+                        "Base context" (make-llm-decision-bool :confidence 0.1))
+                       '(stuck . nil)))
+        (should-not called)))))
 
 (provide 'llm-test-test)
 ;;; llm-test-test.el ends here

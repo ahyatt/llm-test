@@ -55,8 +55,6 @@ When a decision provider is configured:
    evidence.  When needed runtime values or operations are missing from the
    catalog, or when execution stalls, the agent can ask the planner for a
    tool-free catalog extension or progress review without modifying assertions.
-   Unrecoverable failures can hand off to the regular chat agent when
-   ~llm-test-provider~ is available.
 
 The decision step budget is controlled by ~llm-test-decision-max-actions~
 (default 40).  Use ~LLM_TEST_DEBUG=file~ to record the generated plan, every
@@ -65,7 +63,7 @@ to ~t~ to inspect raw provider calls in ~*llm log*~.
 
 ** Available Tools
 
-Chat agents, including decision fallbacks, use only user actions. There is no
+Chat agents use only user actions. There is no
 ~eval-elisp~ tool. Supply required programmatic setup in ~:init-forms~ when
 registering tests, before the agent runs.
 
@@ -177,8 +175,7 @@ To see what the agent is doing, set ~llm-test-debug~ or the
 
 For the decision agent, this log also shows the generated stage plan, each
 decision and confidence, the exact selected action, and the frame before and
-after each action.  It records catalog extensions, progress reviews, and any
-chat handoff.
+after each action.  It records catalog extensions and progress reviews.
 
 * YAML Test Format
 

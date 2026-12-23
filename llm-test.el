@@ -112,6 +112,9 @@ When nil, use the regular test chat provider.  Command-line tests may set
 (defvar llm-test--decision-max-reviews 1
   "Maximum chat progress-review requests during a decision test.")
 
+(defvar llm-test--json-max-attempts 3
+  "Maximum attempts for structured JSON planner calls before failing.")
+
 (defun llm-test--planner-provider (&optional provider)
   "Return the planning provider, falling back to PROVIDER."
   (or llm-test-planner-provider
@@ -1329,8 +1332,8 @@ suggest-improvement to record it.  This is independent of pass/fail."
         (match-string 1 trimmed)
       trimmed)))
 
-(defun llm-test--chat-json-sync (provider prompt label &optional timeout)
-  "Call PROVIDER synchronously with PROMPT and return parsed JSON.
+(defun llm-test--chat-text-sync (provider prompt label &optional timeout)
+  "Call PROVIDER synchronously with PROMPT and return the raw text response.
 LABEL names the operation in logs and error messages.
 TIMEOUT defaults to `llm-test-planner-timeout'."
   (let ((llm-warn-on-nonfree nil)
@@ -1354,12 +1357,65 @@ TIMEOUT defaults to `llm-test-planner-timeout'."
       (error "%s failed: %s" label failure))
     (unless (stringp response)
       (error "%s returned no text" label))
+    (when (string-empty-p (string-trim response))
+      (error "%s returned empty text" label))
     (llm-test--log "[%s response] %s" label response)
-    (json-parse-string (llm-test--strip-json-fences response)
-                       :object-type 'alist
-                       :array-type 'list
-                       :false-object nil
-                       :null-object nil)))
+    response))
+
+(defun llm-test--chat-json-with-retry
+    (provider prompt label validator &optional max-attempts timeout)
+  "Call PROVIDER with PROMPT, parse JSON, and validate with VALIDATOR.
+LABEL names the operation in logs and errors.
+Retries up to MAX-ATTEMPTS (default `llm-test--json-max-attempts') in the
+same multi-turn PROMPT, keeping the assistant's previous output and appending
+the exact rejection reason as a follow-up user turn so retries have full
+context.  Transport errors and timeouts retry at most once without mutating
+PROMPT.  TIMEOUT defaults to `llm-test-planner-timeout'."
+  (let ((limit (or max-attempts llm-test--json-max-attempts))
+        (attempt 0)
+        (transport-failures 0)
+        (result nil)
+        (done nil))
+    (while (not done)
+      (cl-incf attempt)
+      (let ((response nil))
+        (condition-case transport-err
+            (setq response
+                  (llm-test--chat-text-sync provider prompt label timeout))
+          (error
+           (cl-incf transport-failures)
+           (llm-test--log "[%s transport error (attempt %d/%d)] %s"
+                          label attempt limit
+                          (error-message-string transport-err))
+           (when (or (>= attempt limit) (> transport-failures 1))
+             (signal (car transport-err) (cdr transport-err)))))
+        (when response
+          (let ((last (car (last (llm-chat-prompt-interactions prompt)))))
+            (unless (and last
+                         (eq (llm-chat-prompt-interaction-role last)
+                             'assistant))
+              (llm-chat-prompt-append-response prompt response 'assistant)))
+          (condition-case validation-err
+              (let ((object (json-parse-string
+                             (llm-test--strip-json-fences response)
+                             :object-type 'alist
+                             :array-type 'list
+                             :false-object nil
+                             :null-object nil)))
+                (setq result (funcall validator object)
+                      done t))
+            (error
+             (let ((msg (error-message-string validation-err)))
+               (llm-test--log "[%s defect (attempt %d/%d)] %s"
+                              label attempt limit msg)
+               (if (< attempt limit)
+                   (llm-chat-prompt-append-response
+                    prompt
+                    (format "Your previous response was rejected: %s\n\nFix this defect while preserving all other valid requirements, and return a complete valid JSON response matching the required schema."
+                            msg)
+                    'user)
+                 (signal (car validation-err) (cdr validation-err)))))))))
+    result))
 
 (defun llm-test--decision-key-actions (emacs-info)
   "Return bound key actions in the selected buffer of EMACS-INFO."
@@ -1721,7 +1777,7 @@ without enabling modes or changing test buffers."
                                     (eq (llm-test--action-kind a) 'verify))
                                   (plist-get stage :actions)))
                       parsed)
-      (error "Plan must contain at least one verification check"))
+      (error "Plan must contain at least one verification check: at least one stage must include a non-empty checks array citing the test's source line IDs"))
     (list :instructions instructions :stages (nreverse parsed))))
 
 (defun llm-test--parse-action-plan (response)
@@ -1795,7 +1851,8 @@ Original specification rules:
 - Preserve every setup requirement, explicit ordering dependency, literal text,
   and requested assertion, including deliberately false assertions.
 - checks: ONLY assertions explicitly requested in the original test, each with
-  text and source line IDs. Use checks=[] for setup or work-only stages.
+  text and source line IDs. Use checks=[] for setup or work-only stages,
+  and ensure at least one stage has a non-empty checks array.
   Preserve temporal scope: put checks of transient states in their own stage
   before later mutations, and keep work for a final check in one stage.
 - requirements: ONLY interactive commands or key bindings explicitly named
@@ -1892,16 +1949,23 @@ Validates REQUIREMENT's cited source line IDs against SETUP and TEST."
               test))))
 
 (defun llm-test--plan-decision-actions
-    (provider setup test &optional emacs-info original-test)
+    (provider setup test &optional emacs-info audit-provider)
   "Ask PROVIDER for an ordered stage plan covering SETUP and TEST.
 EMACS-INFO supplies native command help and subprocess validation inventories.
-ORIGINAL-TEST excludes repair feedback when validating source quotations."
+When AUDIT-PROVIDER is non-nil, audit each candidate plan with it and retry
+in the same conversation with exact defect feedback."
   (unless (memq 'json-response (llm-capabilities provider))
     (error "Planner provider does not advertise JSON schema support"))
-  (let* ((orig-test (or original-test test))
-         (reference (llm-test--planning-reference emacs-info setup orig-test))
-         (sources (llm-test--spec-source-lines setup orig-test))
+  (let* ((reference (llm-test--planning-reference emacs-info setup test))
+         (sources (llm-test--spec-source-lines setup test))
+         (source-ids (mapcar #'car sources))
          (schema (llm-test--plan-schema sources))
+         (setup-candidates (llm-test--candidate-mode-names setup))
+         (setup-modes
+          (if reference
+              (seq-filter (lambda (m) (member (symbol-name m) setup-candidates))
+                          (plist-get reference :modes))
+            (mapcar #'intern setup-candidates)))
          (prompt
           (llm-make-chat-prompt
            (format "Setup:\n%s\n\nTest:\n%s\n\nOriginal source line IDs:\n%s\n\nNative mode commands and documentation:\n%s"
@@ -1912,74 +1976,81 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
            :context llm-test--planning-instructions
            :response-format schema
            :temperature 0))
-         (object (llm-test--chat-json-sync provider prompt "Planner"))
-         (plan (llm-test--parse-stage-plan object)))
-    ;; Drop invalid initial route proposals rather than rejecting faithful goals.
-    (when reference
-      (let ((known-keys (plist-get reference :keys))
-            (known-cmds (plist-get reference :commands)))
-        (dolist (stage (plist-get plan :stages))
-          (setf (plist-get stage :actions)
-                (seq-filter
-                 (lambda (action)
-                   (let ((valid
-                          (pcase (llm-test--action-kind action)
-                            ('key
-                             (or (member (llm-test--action-value action) known-keys)
-                                 (and (equal (llm-test--action-context action) "key-prompt")
-                                      (= (length (kbd (llm-test--action-value action))) 1))))
-                            ('command
-                             (member (symbol-name (llm-test--action-value action))
-                                     known-cmds))
-                            (_ t))))
-                     (unless valid
-                       (llm-test--log "[Rejected initial route] %S" action))
-                     valid))
-                 (plist-get stage :actions))))))
-    ;; Validate source citations and requirement symbols.
-    (dolist (stage (plist-get plan :stages))
-      (dolist (action (plist-get stage :actions))
-        (when (and (eq (llm-test--action-kind action) 'verify)
-                   (llm-test--action-source action)
-                   (seq-some (lambda (id) (not (assoc id sources)))
-                             (llm-test--action-source action)))
-          (error "Assertion cites an unknown original source line")))
-      (dolist (req (plist-get stage :requirements))
-        (when (seq-some (lambda (id) (not (assoc id sources))) (nth 2 req))
-          (error "Requirement cites an unknown original source line: %S" req))
-        (when reference
-          (pcase (car req)
-            ('command
-             (unless (member (cadr req) (plist-get reference :commands))
-               (error "Requirement command absent from native commands: %s" (cadr req))))
-            ('key
-             (unless (member (cadr req) (plist-get reference :keys))
-               (error "Requirement key absent from native bindings: %s" (cadr req))))))))
-    ;; Verify every setup mode resolved in the subprocess appears in the plan.
-    (let* ((setup-candidates (llm-test--candidate-mode-names setup))
-           (setup-modes
-            (if reference
-                (seq-filter (lambda (m) (member (symbol-name m) setup-candidates))
-                            (plist-get reference :modes))
-              (mapcar #'intern setup-candidates)))
-           (all-actions (cl-loop for stage in (plist-get plan :stages)
-                                 append (plist-get stage :actions))))
-      (dolist (mode setup-modes)
-        (unless (seq-some
-                 (lambda (action)
-                   (and (memq (llm-test--action-kind action)
-                              '(command minibuffer-input verify))
-                        (string-match-p
-                         (regexp-opt (list (symbol-name mode)) 'symbols)
-                         (format "%s" (llm-test--action-value action)))))
-                 all-actions)
-          (error "Plan omits setup mode %s; include its command action in setup (keeping checks=[] for setup-only stages)"
-                 mode))))
+         (plan
+          (llm-test--chat-json-with-retry
+           provider prompt "Planner"
+           (lambda (object)
+             (let ((candidate (llm-test--parse-stage-plan object)))
+               ;; Drop invalid initial route proposals rather than rejecting faithful goals.
+               (when reference
+                 (let ((known-keys (plist-get reference :keys))
+                       (known-cmds (plist-get reference :commands)))
+                   (dolist (stage (plist-get candidate :stages))
+                     (setf (plist-get stage :actions)
+                           (seq-filter
+                            (lambda (action)
+                              (let ((valid
+                                     (pcase (llm-test--action-kind action)
+                                       ('key
+                                        (or (member (llm-test--action-value action) known-keys)
+                                            (and (equal (llm-test--action-context action) "key-prompt")
+                                                 (= (length (kbd (llm-test--action-value action))) 1))))
+                                       ('command
+                                        (member (symbol-name (llm-test--action-value action))
+                                                known-cmds))
+                                       (_ t))))
+                                (unless valid
+                                  (llm-test--log "[Rejected initial route] %S" action))
+                                valid))
+                            (plist-get stage :actions))))))
+               ;; Validate source citations and requirement symbols.
+               (dolist (stage (plist-get candidate :stages))
+                 (dolist (action (plist-get stage :actions))
+                   (when (and (eq (llm-test--action-kind action) 'verify)
+                              (llm-test--action-source action))
+                     (when-let* ((bad-ids
+                                  (seq-filter (lambda (id) (not (assoc id sources)))
+                                              (llm-test--action-source action))))
+                       (error "Assertion %S cites unknown source line ID(s) %S; valid IDs are %S"
+                              (llm-test--action-value action) bad-ids source-ids))))
+                 (dolist (req (plist-get stage :requirements))
+                   (when-let* ((bad-ids
+                                (seq-filter (lambda (id) (not (assoc id sources)))
+                                            (nth 2 req))))
+                     (error "Requirement %S cites unknown source line ID(s) %S; valid IDs are %S"
+                            req bad-ids source-ids))
+                   (when reference
+                     (pcase (car req)
+                       ('command
+                        (unless (member (cadr req) (plist-get reference :commands))
+                          (error "Requirement command absent from native commands: %s" (cadr req))))
+                       ('key
+                        (unless (member (cadr req) (plist-get reference :keys))
+                          (error "Requirement key absent from native bindings: %s" (cadr req))))))))
+               ;; Verify every setup mode resolved in the subprocess appears in the plan.
+               (let ((all-actions (cl-loop for stage in (plist-get candidate :stages)
+                                           append (plist-get stage :actions))))
+                 (dolist (mode setup-modes)
+                   (unless (seq-some
+                            (lambda (action)
+                              (and (memq (llm-test--action-kind action)
+                                         '(command minibuffer-input verify))
+                                   (string-match-p
+                                    (regexp-opt (list (symbol-name mode)) 'symbols)
+                                    (format "%s" (llm-test--action-value action)))))
+                            all-actions)
+                     (error "Plan omits setup mode %s; include its command action in setup (keeping checks=[] for setup-only stages)"
+                            mode))))
+               (when reference
+                 (setf (plist-get candidate :reference) reference)
+                 (setf (plist-get candidate :native-help) (plist-get reference :docs)))
+               (when audit-provider
+                 (when-let* ((problem (llm-test--audit-action-plan
+                                       audit-provider setup test candidate)))
+                   (error "Plan audit failed: %s" problem)))
+               candidate)))))
     (llm-test--log "[Plan instructions] %s" (plist-get plan :instructions))
     (llm-test--log "[Action plan] %S" plan)
-    (when reference
-      (setf (plist-get plan :reference) reference)
-      (setf (plist-get plan :native-help) (plist-get reference :docs)))
     plan))
 
 (defun llm-test--audit-action-plan (provider setup test plan)
@@ -2023,12 +2094,12 @@ ORIGINAL-TEST excludes repair feedback when validating source quotations."
         (when (and probability (<= probability 0.2))
           (push (pcase (car answer)
                   ('constraints
-                   "Preserve every original assertion and literal constraint exactly")
+                   "constraints: Preserve every original assertion and literal constraint exactly")
                   ('coverage
-                   "Include every required setup step, operation, prompt confirmation, and assertion")
+                   "coverage: Include every required setup step, operation, prompt confirmation, and assertion")
                   ('ordering
-                   "Preserve every explicit then/before/after dependency")
-                  (_ "Correct command behavior or input format using native help"))
+                   "ordering: Preserve every explicit then/before/after dependency")
+                  (_ "behavior: Correct command behavior or input format using native help"))
                 problems))))
     (when problems (mapconcat #'identity problems "; "))))
 
@@ -2135,8 +2206,9 @@ history frames do not describe the current UI."
     :additionalProperties :false)
   "JSON schema for catalog expansion proposals.")
 
-(defun llm-test--validated-catalog-actions (emacs-info reference items)
-  "Validate JSON action alists ITEMS against REFERENCE in EMACS-INFO."
+(defun llm-test--partition-catalog-actions (emacs-info reference items)
+  "Validate JSON action alists ITEMS against REFERENCE in EMACS-INFO.
+Return (ACCEPTED . REJECTIONS), where REJECTIONS are descriptive error strings."
   (unless (and (listp items) (< (length items) 17))
     (error "Catalog proposals require 0 to 16 actions"))
   (let* ((frame (when emacs-info
@@ -2145,7 +2217,7 @@ history frames do not describe the current UI."
                                      :false-object nil
                                      :null-object nil)))
          (has-input-request (and frame (alist-get 'input-request frame)))
-         accepted)
+         accepted rejections)
     (dolist (item items)
       (condition-case err
           (let* ((item-copy (copy-alist item))
@@ -2186,9 +2258,18 @@ history frames do not describe the current UI."
                               (llm-test--action-value action))))))))
             (push action accepted))
         (error
-         (llm-test--log "[Rejected extension action] %S (%s)"
-                        item (error-message-string err)))))
-    (nreverse accepted)))
+         (let ((reason (error-message-string err)))
+           (llm-test--log "[Rejected extension action] %S (%s)" item reason)
+           (push (format "%s %S: %s"
+                         (or (alist-get "kind" item nil nil #'string=) "action")
+                         (alist-get "value" item nil nil #'string=)
+                         reason)
+                 rejections)))))
+    (cons (nreverse accepted) (nreverse rejections))))
+
+(defun llm-test--validated-catalog-actions (emacs-info reference items)
+  "Validate JSON action alists ITEMS against REFERENCE in EMACS-INFO."
+  (car (llm-test--partition-catalog-actions emacs-info reference items)))
 
 (defun llm-test--extend-decision-catalog
     (provider emacs-info context &optional reference)
@@ -2220,12 +2301,21 @@ Reuses cached REFERENCE when supplied instead of rescanning Emacs."
             "typing the replacement. Never change assertions or propose eval, "
             "file-loading, or shell commands.")
            :response-format llm-test--action-extension-schema
-           :temperature 0))
-         (_ (llm-test--log "[Catalog extension request]\n%s" full-context))
-         (object (llm-test--chat-json-sync provider prompt "Catalog extension"))
-         (items (alist-get "actions" object nil nil #'string=)))
-    (or (llm-test--validated-catalog-actions emacs-info ref items)
-        (error "Catalog extension contained no valid operations"))))
+           :temperature 0)))
+    (llm-test--log "[Catalog extension request]\n%s" full-context)
+    (llm-test--chat-json-with-retry
+     provider prompt "Catalog extension"
+     (lambda (object)
+       (let* ((items (alist-get "actions" object nil nil #'string=))
+              (partition (llm-test--partition-catalog-actions emacs-info ref items))
+              (accepted (car partition))
+              (rejections (cdr partition)))
+         (or accepted
+             (error "Catalog extension contained no valid operations%s"
+                    (if rejections
+                        (format " (rejected: %s)"
+                                (mapconcat #'identity rejections "; "))
+                      ""))))))))
 
 (defun llm-test--review-decision-progress
     (provider emacs-info context &optional pending-prerequisite reference)
@@ -2271,26 +2361,38 @@ Reuses cached REFERENCE when supplied."
             "or propose eval/load/shell commands. Completed prompts need not remain "
             "visible when recorded actions and UI show completion.")
            :response-format schema
-           :temperature 0))
-         (_ (llm-test--log "[Progress review request]\n%s" full-context))
-         (object (llm-test--chat-json-sync provider prompt "Progress review"))
-         (status (alist-get "status" object nil nil #'string=))
-         (evidence (alist-get "evidence" object nil nil #'string=))
-         (items (alist-get "actions" object nil nil #'string=)))
-    (unless (and (member status '("complete-prerequisite" "reconsider" "recover" "stop"))
-                 (stringp evidence) (< 0 (length evidence) 2001)
-                 (listp items))
-      (error "Invalid progress review response"))
-    (when (and (equal status "complete-prerequisite")
-               (not (eq (car pending-prerequisite) 'observed)))
-      (error "Review cannot bypass a native prerequisite or assertion"))
-    (when (and (member status '("complete-prerequisite" "reconsider" "stop")) items)
-      (error "Non-recover reviews cannot propose actions"))
-    (let ((accepted (when items
-                      (llm-test--validated-catalog-actions emacs-info ref items))))
-      (when (and (equal status "recover") (not accepted))
-        (error "Recovery review has no valid operations"))
-      (list :status (intern status) :evidence evidence :actions accepted))))
+           :temperature 0)))
+    (llm-test--log "[Progress review request]\n%s" full-context)
+    (llm-test--chat-json-with-retry
+     provider prompt "Progress review"
+     (lambda (object)
+       (let ((status (alist-get "status" object nil nil #'string=))
+             (evidence (alist-get "evidence" object nil nil #'string=))
+             (items (alist-get "actions" object nil nil #'string=)))
+         (unless (and (member status '("complete-prerequisite" "reconsider" "recover" "stop"))
+                      (stringp evidence) (< 0 (length evidence) 2001)
+                      (listp items))
+           (error "Invalid progress review response: requires status (complete-prerequisite, reconsider, recover, or stop), non-empty evidence string, and actions array"))
+         (when (and (equal status "complete-prerequisite")
+                    (not (eq (car pending-prerequisite) 'observed)))
+           (if pending-prerequisite
+               (error "Review cannot use complete-prerequisite to bypass native %s requirement %S; use recover to propose actions that execute it, or stop if impossible"
+                      (car pending-prerequisite) (cadr pending-prerequisite))
+             (error "Review cannot use complete-prerequisite when no observed prerequisite is pending; use reconsider, recover, or stop instead")))
+         (when (and (member status '("complete-prerequisite" "reconsider" "stop")) items)
+           (error "Status %S requires actions=[]; either omit actions or use status \"recover\""
+                  status))
+         (let* ((partition (when items
+                             (llm-test--partition-catalog-actions emacs-info ref items)))
+                (accepted (car partition))
+                (rejections (cdr partition)))
+           (when (and (equal status "recover") (not accepted))
+             (error "Recovery review has no valid operations%s"
+                    (if rejections
+                        (format " (rejected: %s)"
+                                (mapconcat #'identity rejections "; "))
+                      "; propose at least one valid user action")))
+           (list :status (intern status) :evidence evidence :actions accepted)))))))
 
 (defun llm-test--action-applicable-p (action frame)
   "Return non-nil when ACTION is applicable in FRAME."
@@ -2563,15 +2665,22 @@ CATALOG maps choice symbols to actions; CONTEXT and CONFIRMATION are logged."
                                        (member (symbol-name (llm-test--action-value a))
                                                (mapcar #'cdr controls))))))))))
            choices))
-         (retry (alist-get
-                 'action
-                 (llm-decide
-                  provider
-                  (list (make-llm-question-choice
-                         :name 'action :choices alternatives
-                         :instructions
-                         "The current UI is not ready to confirm. Adjust the input/selection with its active controls, or cancel/recover."))
-                  context)))
+         (retry-context
+          (format "%s\n\nConfirmation deferred: confirming the current prompt/selection as-is was rejected (confidence: %s). Choose a non-confirming action to adjust the input/selection, cancel, or expand the catalog."
+                  context
+                  (if (llm-decision-bool-p confirmation)
+                      (format "%.2f" (llm-decision-bool-confidence confirmation))
+                    "unknown")))
+         (retry (when alternatives
+                  (alist-get
+                   'action
+                   (llm-decide
+                    provider
+                    (list (make-llm-question-choice
+                           :name 'action :choices alternatives
+                           :instructions
+                           "The current UI is not ready to confirm. Adjust the input/selection with its active controls, or cancel/recover."))
+                    retry-context))))
          (choice (and (llm-decision-choice-p retry)
                       (llm-decision-choice-choice retry)))
          (confidence (and (llm-decision-choice-p retry)
@@ -3108,33 +3217,12 @@ so that Emacs remains responsive."
     (llm-test--log "======================================")
     (when-let* ((decision-provider (llm-test--decision-provider)))
       (condition-case err
-          (let ((attempt 0) problem)
-            (while (and (< attempt 2) (or (= attempt 0) problem))
-              (cl-incf attempt)
-              (condition-case planning-error
-                  (progn
-                    (setq decision-plan
-                          (llm-test--plan-decision-actions
-                           (llm-test--planner-provider provider) group-setup
-                           (if problem
-                               (format "%s\n\nCorrect the previous plan defect: %s\nPrevious draft: %S"
-                                       (llm-test-spec-description test-spec)
-                                       problem
-                                       (list :instructions
-                                             (plist-get decision-plan :instructions)
-                                             :stages
-                                             (plist-get decision-plan :stages)))
-                             (llm-test-spec-description test-spec))
-                           emacs-info (llm-test-spec-description test-spec)))
-                    (setq problem
-                          (llm-test--audit-action-plan
-                           decision-provider group-setup
-                           (llm-test-spec-description test-spec)
-                           decision-plan)))
-                (error
-                 (setq problem (error-message-string planning-error))
-                 (llm-test--log "[Initial plan defect] %s" problem))))
-            (when problem (error "Plan audit failed: %s" problem))
+          (progn
+            (setq decision-plan
+                  (llm-test--plan-decision-actions
+                   (llm-test--planner-provider provider) group-setup
+                   (llm-test-spec-description test-spec)
+                   emacs-info decision-provider))
             (setq final-result
                   (llm-test--run-decision-test
                    decision-provider emacs-info group-setup
