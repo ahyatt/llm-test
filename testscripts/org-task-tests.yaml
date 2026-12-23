@@ -1,0 +1,42 @@
+group: org task editing
+setup: |
+  Create a new empty buffer named "project-tasks" and enable org-mode.
+tests:
+  - description: |
+      Enter these two Org headings:
+        * TODO Write report
+        * TODO Review report
+      Go to the first heading and mark it DONE using Org's TODO command.
+      Verify that "Write report" is DONE, "Review report" is still TODO,
+      and there are exactly two top-level headings.
+  - description: |
+      Enter this Org outline:
+        * Project
+        ** TODO First task
+        ** TODO Second task
+      Move "Second task" before "First task" using Org's subtree movement
+      command. Then demote "First task" one level so it is a child of
+      "Second task". Verify the final order and heading levels:
+        * Project
+        ** TODO Second task
+        *** TODO First task
+  - description: |
+      Enter this Org checklist:
+        * Packing [0/2]
+        - [ ] Passport
+        - [ ] Tickets
+      Check the Passport item using Org's checkbox command.
+      Verify that Passport is checked, Tickets is unchecked, and the
+      heading's statistics cookie is [1/2].
+  - description: |
+      Enter "* TODO Write report". Go to the heading and mark it DONE
+      using Org's TODO command.
+      Verify that the heading still says TODO.
+    expected-failure: true
+  - description: |
+      Enter "* TODO Submit application".
+      Use Org's tag command to give the heading both the "work" and
+      "urgent" tags. Verify that both tags appear on the heading.
+      Use Org's deadline command to set the deadline to 2030-06-15.
+      Verify that the heading remains TODO, both tags remain, and a
+      DEADLINE entry shows 2030-06-15.

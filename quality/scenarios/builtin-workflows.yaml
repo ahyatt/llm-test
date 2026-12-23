@@ -1,0 +1,28 @@
+group: Built-in Emacs workflows
+setup: |
+  Use built-in Emacs commands in a fresh session.
+tests:
+  - description: |
+      Create a new buffer named "completion-test" and enable emacs-lisp-mode.
+      Type "(string-trim-" and invoke in-buffer completion.
+      Verify that the completions list shows both "string-trim-left" and
+      "string-trim-right".
+      Complete the symbol to "string-trim-right".
+      Verify that "completion-test" contains "(string-trim-right".
+  - description: |
+      Start Emacs's built-in calculator with calc.
+      Compute (12 + 30) * 2 on the calculator stack.
+      Verify that the "*Calculator*" buffer shows 84 at the top of the stack.
+      Open the Calc tutorial and verify that the "*info*" buffer opens to the
+      Calc Interactive Tutorial.
+  - description: |
+      Create a new buffer named "project-notes" in text-mode and enter:
+        Header line
+        TODO Buy milk
+        Normal note
+        TODO Call dentist
+      Run occur to search for "TODO".
+      Verify that the "*Occur*" buffer lists both matching TODO lines.
+      Jump from "*Occur*" to the "TODO Call dentist" match.
+      Verify that "project-notes" is selected with point on the
+      "TODO Call dentist" line.

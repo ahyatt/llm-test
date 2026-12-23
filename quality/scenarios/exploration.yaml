@@ -1,0 +1,14 @@
+group: UI exploration
+setup: |
+  The pre-existing buffers and commands for these tests are already loaded.
+tests:
+  - description: |
+      Run llm-test-quality-open-panel. It displays a one-time token in its
+      panel and prompts for that token in the minibuffer. Enter the visible
+      token and confirm.
+      Verify that the panel says "Access granted" and the minibuffer is closed.
+  - description: |
+      Run list-buffers to open Buffer Menu. Find the buffer whose name starts
+      with "exploration-" and ends with "-target", and select it using Buffer
+      Menu.
+      Verify that this buffer is selected and contains "Found by exploring".

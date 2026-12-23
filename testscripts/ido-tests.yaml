@@ -1,0 +1,10 @@
+group: ido switching
+setup: |
+  Create buffers "orchard-alpha", "orchard-beta", and "orchard-gamma" by
+  switching to each buffer. Enable ido-mode. Start in "orchard-gamma".
+tests:
+  - description: |
+      Use C-x b to open Ido buffer switching. Type "alpha", then RET to
+      select "orchard-alpha". Verify that this buffer is selected.
+      Use C-x b again, type "beta", and press RET.
+      Verify that "orchard-beta" is selected and the minibuffer is closed.
