@@ -1,3 +1,5 @@
+* 0.3.0
+- Include decision model, which clients must use, to drive the session, with the llm model doing the planning.
 * 0.2.3
 - Make echo area and header lines visible to model.
 - Add =run-command= to avoid issues in using =M-x= directly.

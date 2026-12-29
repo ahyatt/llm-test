@@ -6,7 +6,7 @@
 ;; Homepage: https://github.com/ahyatt/llm-test
 ;; Package-Requires: ((emacs "29.1") (llm "0.18.0") (yaml "0.5.0") (futur "1.2"))
 ;; Keywords: testing, tools
-;; Version: 0.2.2
+;; Version: 0.3.0
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;
 ;; This program is free software; you can redistribute it and/or
@@ -1031,23 +1031,23 @@ improvement suggestions from the agent."
                     (funcall callback
                              "ERROR: Lisp evaluation or shell commands are not allowed; supply programmatic setup in init-forms")
                   (futur-bind
-                 (llm-test--eval-in-emacs-async
-                  emacs-info
-                  (format
-                   "(progn
+                   (llm-test--eval-in-emacs-async
+                    emacs-info
+                    (format
+                     "(progn
                       (run-at-time 0 nil
                         (lambda ()
                           (with-current-buffer
                               (window-buffer (selected-window))
                             (call-interactively (intern %S)))))
                       \"Command scheduled\")"
-                   command))
-                 (lambda (result)
-                   (funcall callback result)
-                   (futur-done nil))
-                 (lambda (err)
-                   (funcall callback (format "ERROR: %s" err))
-                   (futur-done nil)))))
+                     command))
+                   (lambda (result)
+                     (funcall callback result)
+                     (futur-done nil))
+                   (lambda (err)
+                     (funcall callback (format "ERROR: %s" err))
+                     (futur-done nil)))))
     :name "run-command"
     :async t
     :description "Run an Emacs interactive command by name in the currently
@@ -1793,54 +1793,54 @@ without enabling modes or changing test buffers."
   "Build the JSON schema for action planning using source IDs from SOURCES."
   (let ((source-enum (vconcat (mapcar #'car sources))))
     `(:type "object"
-      :properties
-      (:instructions (:type "string")
-       :stages
-       (:type "array"
-        :items
-        (:type "object"
-         :properties
-         (:goal (:type "string")
-          :actions
-          (:type "array"
-           :items
-           (:type "object"
             :properties
-            (:kind (:type "string"
-                    :enum ["command" "key" "buffer-input" "minibuffer-input"
-                           "request-input" "wait"])
-             :value (:type "string")
-             :description (:type "string")
-             :optional (:type "boolean")
-             :context (:type "string"
-                       :enum ["buffer" "minibuffer" "key-prompt"]))
-            :required ["kind" "value" "description" "optional" "context"]
-            :additionalProperties :false))
-          :checks
-          (:type "array" :minItems 0 :maxItems 12
-           :items
-           (:type "object"
-            :properties
-            (:text (:type "string")
-             :source (:type "array" :minItems 1 :maxItems 12
-                      :items (:type "string" :enum ,source-enum)))
-            :required ["text" "source"]
-            :additionalProperties :false))
-          :requirements
-          (:type "array" :minItems 0 :maxItems 12
-           :items
-           (:type "object"
-            :properties
-            (:kind (:type "string" :enum ["command" "key"])
-             :value (:type "string")
-             :source (:type "array" :minItems 1 :maxItems 12
-                      :items (:type "string" :enum ,source-enum)))
-            :required ["kind" "value" "source"]
+            (:instructions (:type "string")
+                           :stages
+                           (:type "array"
+                                  :items
+                                  (:type "object"
+                                         :properties
+                                         (:goal (:type "string")
+                                                :actions
+                                                (:type "array"
+                                                       :items
+                                                       (:type "object"
+                                                              :properties
+                                                              (:kind (:type "string"
+                                                                            :enum ["command" "key" "buffer-input" "minibuffer-input"
+                                                                                   "request-input" "wait"])
+                                                                     :value (:type "string")
+                                                                     :description (:type "string")
+                                                                     :optional (:type "boolean")
+                                                                     :context (:type "string"
+                                                                                     :enum ["buffer" "minibuffer" "key-prompt"]))
+                                                              :required ["kind" "value" "description" "optional" "context"]
+                                                              :additionalProperties :false))
+                                                :checks
+                                                (:type "array" :minItems 0 :maxItems 12
+                                                       :items
+                                                       (:type "object"
+                                                              :properties
+                                                              (:text (:type "string")
+                                                                     :source (:type "array" :minItems 1 :maxItems 12
+                                                                                    :items (:type "string" :enum ,source-enum)))
+                                                              :required ["text" "source"]
+                                                              :additionalProperties :false))
+                                                :requirements
+                                                (:type "array" :minItems 0 :maxItems 12
+                                                       :items
+                                                       (:type "object"
+                                                              :properties
+                                                              (:kind (:type "string" :enum ["command" "key"])
+                                                                     :value (:type "string")
+                                                                     :source (:type "array" :minItems 1 :maxItems 12
+                                                                                    :items (:type "string" :enum ,source-enum)))
+                                                              :required ["kind" "value" "source"]
+                                                              :additionalProperties :false)))
+                                         :required ["goal" "actions" "checks" "requirements"]
+                                         :additionalProperties :false)))
+            :required ["instructions" "stages"]
             :additionalProperties :false)))
-         :required ["goal" "actions" "checks" "requirements"]
-         :additionalProperties :false)))
-      :required ["instructions" "stages"]
-      :additionalProperties :false)))
 
 (defconst llm-test--planning-instructions
   "Plan an Emacs UI test as ordered goal stages with suggested user actions.
@@ -2188,22 +2188,22 @@ history frames do not describe the current UI."
 
 (defconst llm-test--action-extension-schema
   '(:type "object"
-    :properties
-    (:actions
-     (:type "array" :minItems 1 :maxItems 16
-      :items
-      (:type "object"
-       :properties
-       (:kind (:type "string"
-               :enum ["command" "key" "buffer-input" "minibuffer-input" "wait"])
-        :value (:type "string")
-        :description (:type "string")
-        :context (:type "string"
-                  :enum ["buffer" "minibuffer" "key-prompt"]))
-       :required ["kind" "value" "description" "context"]
-       :additionalProperties :false)))
-    :required ["actions"]
-    :additionalProperties :false)
+          :properties
+          (:actions
+           (:type "array" :minItems 1 :maxItems 16
+                  :items
+                  (:type "object"
+                         :properties
+                         (:kind (:type "string"
+                                       :enum ["command" "key" "buffer-input" "minibuffer-input" "wait"])
+                                :value (:type "string")
+                                :description (:type "string")
+                                :context (:type "string"
+                                                :enum ["buffer" "minibuffer" "key-prompt"]))
+                         :required ["kind" "value" "description" "context"]
+                         :additionalProperties :false)))
+          :required ["actions"]
+          :additionalProperties :false)
   "JSON schema for catalog expansion proposals.")
 
 (defun llm-test--partition-catalog-actions (emacs-info reference items)
@@ -2330,13 +2330,13 @@ Reuses cached REFERENCE when supplied."
                                   :items))
          (schema
           `(:type "object"
-            :properties
-            (:status (:type "string"
-                      :enum ["complete-prerequisite" "reconsider" "recover" "stop"])
-             :evidence (:type "string")
-             :actions (:type "array" :minItems 0 :maxItems 16 :items ,action-items))
-            :required ["status" "evidence" "actions"]
-            :additionalProperties :false))
+                  :properties
+                  (:status (:type "string"
+                                  :enum ["complete-prerequisite" "reconsider" "recover" "stop"])
+                           :evidence (:type "string")
+                           :actions (:type "array" :minItems 0 :maxItems 16 :items ,action-items))
+                  :required ["status" "evidence" "actions"]
+                  :additionalProperties :false))
          (full-context
           (format "Active native key commands:\n%S\n\n%s"
                   (when emacs-info (llm-test--decision-key-actions emacs-info))
@@ -2576,9 +2576,9 @@ Reuses cached REFERENCE when supplied."
                   (lambda (entry)
                     (memq (car entry)
                           '(number buffer mode header-line read-only point
-                            point-line point-column point-line-text
-                            visible-start visible-end point-min point-max
-                            display-transformed highlights lines)))
+                                   point-line point-column point-line-text
+                                   visible-start visible-end point-min point-max
+                                   display-transformed highlights lines)))
                   window))
                (append (alist-get 'windows frame) nil)))
         (cons 'isearch-active (alist-get 'isearch-active frame))
