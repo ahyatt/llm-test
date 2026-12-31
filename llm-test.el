@@ -1982,7 +1982,10 @@ Original specification rules:
 - Preserve every setup requirement, explicit ordering dependency, literal text,
   and requested assertion, including deliberately false assertions.
 - checks: ONLY assertions explicitly requested in the original test, each with
-  text and source line IDs. Use checks=[] for setup or work-only stages,
+  text and source line IDs. Closely preserve the original assertion wording—NEVER
+  invent extra requirements, stricter bounds, or specific items (e.g. candidate
+  names or exact counts) not stated in the original test. Use checks=[] for
+  setup or work-only stages,
   and ensure at least one stage has a non-empty checks array.
   Preserve temporal scope: put checks of transient states in their own stage
   before later mutations, and keep work for a final check in one stage.
@@ -2214,9 +2217,9 @@ in the same conversation with exact defect feedback."
            (list
             (make-llm-question-bool
              :name 'constraints
-             :instructions "Does the plan preserve all original assertions (including false ones) and literal input constraints?"
-             :true-description "Original assertions and literal constraints are preserved."
-             :false-description "An original assertion or literal constraint is altered or dropped.")
+             :instructions "Does the plan preserve all original assertions (including false ones) and literal input constraints without inventing stricter or unrequested conditions?"
+             :true-description "Original assertions and literal constraints are preserved without invented requirements."
+             :false-description "An original assertion or literal constraint is altered, dropped, or made stricter with unrequested conditions.")
             (make-llm-question-bool
              :name 'coverage
              :instructions "Do the ordered stages cover all requested setup, operations, and assertions? Runtime-only inputs may use request-input."
@@ -2546,6 +2549,8 @@ Reuses cached REFERENCE when supplied."
             "- stop: when a failure or deliberately false assertion is supported "
             "after its requested operations, or no recovery exists (actions=[]).\n"
             "Never propose buffer-input for a read-only window (use key or command). "
+            "Judge assertions by their authoritative Original assertion source, "
+            "not extra unrequested details added in a paraphrase. "
             "Never modify assertions, fabricate passing text for a false check, "
             "or propose eval/load/shell commands. Completed prompts need not remain "
             "visible when recorded actions and UI show completion.")
@@ -2936,14 +2941,14 @@ VERDICT-CHOICES, CATALOG, and CHOICES describe the current step."
       (make-llm-question-bool
        :name 'supported
        :instructions
-       (format "Does direct visible UI evidence support this assertion: %s? (Original source: %s). Use the current frame for final postconditions, or the recorded frame for a cited earlier transient state. For positive assertions, missing evidence is not support. For absence, negative, or conditional failure-guard assertions (e.g. 'no errors occur' or 'if X appears, fail'), the assertion IS supported when the relevant UI/buffer/echo area is visible and contains no contradicting or forbidden text."
+       (format "Does direct visible UI evidence support this assertion: %s? (Authoritative original source: %s — do not require extra details not in the original source). Use the current frame for final postconditions, or the recorded frame for a cited earlier transient state. For positive assertions, missing evidence is not support. For absence, negative, or conditional failure-guard assertions (e.g. 'no errors occur' or 'if X appears, fail'), the assertion IS supported when the relevant UI/buffer/echo area is visible and contains no contradicting or forbidden text."
                (llm-test--action-value check) assertion-source)
        :true-description "Visible UI supports the assertion (including absence of forbidden/error text for negative assertions)."
        :false-description "The assertion is false, contradicted, or required positive evidence is missing.")
       (make-llm-question-bool
        :name 'contradicted
        :instructions
-       (format "Does direct visible UI evidence CONTRADICT this assertion: %s? (Original source: %s). Unfinished work or absent evidence is not a contradiction."
+       (format "Does direct visible UI evidence CONTRADICT this assertion: %s? (Authoritative original source: %s — do not treat extra details absent from the original source as a contradiction). Unfinished work or absent evidence is not a contradiction."
                (llm-test--action-value check) assertion-source)
        :true-description "Direct visible evidence contradicts the assertion."
        :false-description "No direct visible contradiction.")))
