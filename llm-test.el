@@ -290,6 +290,10 @@ The YAML should contain a single group document with keys:
               (minibuffer-contents-no-properties)))
 (add-hook 'minibuffer-setup-hook #'llm-test--observe-minibuffer-setup 90)
 
+(defun llm-test--clear-minibuffer-initial-input ()
+  (setq-local llm-test--minibuffer-initial-input nil))
+(add-hook 'minibuffer-exit-hook #'llm-test--clear-minibuffer-initial-input)
+
 (defun llm-test--paste-minibuffer-text (text)
   (unless (active-minibuffer-window)
     (error \"No active minibuffer\"))
@@ -1379,7 +1383,7 @@ TIMEOUT defaults to `llm-test-planner-timeout'."
 
 (defun llm-test--json-object-p (value)
   "Return non-nil when VALUE is a parsed JSON object alist."
-  (and (listp value)
+  (and (proper-list-p value)
        (seq-every-p (lambda (entry)
                       (and (consp entry)
                            (let ((key (car entry)))
@@ -1556,7 +1560,8 @@ without enabling modes or changing test buffers."
             `(let ((candidates ',candidates)
                    (tokens ',tokens)
                    (disallowed ,disallowed)
-                   modes extra-maps prefixes seen-maps commands keys docs details)
+                   modes explicit-maps speculative-maps prefixes seen-maps
+                   commands keys disallowed-keys docs details)
                (dolist (name candidates)
                  (let ((sym (intern name)))
                    (when (and (fboundp sym) (autoloadp (symbol-function sym)))
@@ -1594,7 +1599,7 @@ without enabling modes or changing test buffers."
                            (let ((map-sym (intern-soft (concat name suffix))))
                              (when (and map-sym (boundp map-sym)
                                         (keymapp (symbol-value map-sym)))
-                               (push (symbol-value map-sym) extra-maps))))
+                               (push (symbol-value map-sym) explicit-maps))))
                          (if (string-match-p "-" name)
                              (let ((pfx (car (split-string name "-"))))
                                (when (>= (length pfx) 2)
@@ -1616,69 +1621,81 @@ without enabling modes or changing test buffers."
                                    (string-match-p prefix-re sname)
                                    (not (string-match-p disallowed sname))
                                    (keymapp (symbol-value sym)))
-                          (push (symbol-value sym) extra-maps)))))))
+                          (push (symbol-value sym) speculative-maps)))))))
                ;; Include active non-global maps from the initial selected buffer.
                (with-current-buffer (window-buffer (selected-window))
                  (dolist (m (current-active-maps))
                    (unless (eq m (current-global-map))
-                     (push m extra-maps))))
+                     (push m speculative-maps))))
                (setq modes (nreverse modes))
-               (dolist (map (append
-                             (list (current-global-map))
-                             (delq nil
-                                   (mapcar
-                                    (lambda (mode)
-                                      (let ((sym (intern (concat (symbol-name mode)
-                                                                 "-map"))))
-                                        (when (boundp sym) (symbol-value sym))))
-                                    modes))
-                             extra-maps))
-                 (when (and (keymapp map) (not (memq map seen-maps)))
-                   (push map seen-maps)
-                   (let ((map-doc-count 0))
-                     (dolist (entry (accessible-keymaps map))
-                       (map-keymap
-                        (lambda (event binding)
-                          (when (and (or (integerp event) (symbolp event))
-                                     (symbolp binding) (commandp binding)
-                                     (not (string-match-p disallowed
-                                                          (symbol-name binding))))
-                            (let ((key (key-description
-                                        (vconcat (car entry) (vector event)))))
-                              (unless (string-match-p
-                                       "mouse\\|wheel\\|drag\\|menu\\|tool-bar" key)
-                                (push key keys)
-                                (push (symbol-name binding) commands)
-                                (unless (assq binding details)
-                                  (let ((doc (or (documentation binding) ""))
-                                        (position 0) related)
-                                    (while (and (< (length related) 3)
-                                                (string-match
-                                                 "‘\\([[:alnum:]-]+\\)’"
-                                                 doc position))
-                                      (let ((name (match-string 1 doc)))
-                                        (setq position (match-end 0))
-                                        (when (fboundp (intern-soft name))
-                                          (push
-                                           (format "%s: %s" name
-                                                   (truncate-string-to-width
-                                                    (or (documentation (intern name)) "")
-                                                    600))
-                                           related))))
-                                    (push (cons binding
-                                                (concat doc "\nReferenced help:\n"
-                                                        (mapconcat #'identity
-                                                                   related "\n")))
-                                          details)))
-                                (when (and (not (eq map (current-global-map)))
-                                           (< map-doc-count 60))
-                                  (setq map-doc-count (1+ map-doc-count))
-                                  (push (format "%s -> %s: %s" key binding
-                                                (car (split-string
-                                                      (or (documentation binding) "")
-                                                      "\n")))
-                                        docs))))))
-                        (cdr entry))))))
+               (dolist (map-spec
+                        (append
+                         (list (cons (current-global-map) 'global))
+                         (delq nil
+                               (mapcar
+                                (lambda (mode)
+                                  (let ((sym (intern (concat (symbol-name mode)
+                                                             "-map"))))
+                                    (when (boundp sym)
+                                      (cons (symbol-value sym) 'explicit))))
+                                modes))
+                         (mapcar (lambda (m) (cons m 'explicit)) explicit-maps)
+                         (mapcar (lambda (m) (cons m 'speculative)) speculative-maps)))
+                 (let ((map (car map-spec))
+                       (origin (cdr map-spec)))
+                   (when (and (keymapp map) (not (memq map seen-maps)))
+                     (push map seen-maps)
+                     (let ((map-doc-count 0))
+                       (dolist (entry (accessible-keymaps map))
+                         (map-keymap
+                          (lambda (event binding)
+                            (when (and (or (integerp event) (symbolp event))
+                                       (symbolp binding) (commandp binding))
+                              (let ((key (key-description
+                                          (vconcat (car entry) (vector event)))))
+                                (unless (string-match-p
+                                         "mouse\\|wheel\\|drag\\|menu\\|tool-bar" key)
+                                  (if (string-match-p disallowed
+                                                      (symbol-name binding))
+                                      (push key disallowed-keys)
+                                    (push key keys)
+                                    (push (symbol-name binding) commands)
+                                    (unless (assq binding details)
+                                      (let ((doc (or (documentation binding) ""))
+                                            (position 0) related)
+                                        (while (and (< (length related) 3)
+                                                    (string-match
+                                                     "‘\\([[:alnum:]-]+\\)’"
+                                                     doc position))
+                                          (let ((name (match-string 1 doc)))
+                                            (setq position (match-end 0))
+                                            (when (fboundp (intern-soft name))
+                                              (push
+                                               (format "%s: %s" name
+                                                       (truncate-string-to-width
+                                                        (or (documentation (intern name)) "")
+                                                        600))
+                                               related))))
+                                        (push (cons binding
+                                                    (concat doc "\nReferenced help:\n"
+                                                            (mapconcat #'identity
+                                                                       related "\n")))
+                                              details)))
+                                    (when (and (not (eq origin 'global))
+                                               (not (string-prefix-p "<remap>" key))
+                                               (not (memq binding '(self-insert-command
+                                                                    digit-argument
+                                                                    negative-argument
+                                                                    undefined ignore)))
+                                               (or (eq origin 'explicit)
+                                                   (< map-doc-count 60)))
+                                      (setq map-doc-count (1+ map-doc-count))
+                                      (push (format "%s -> %s: %s" key binding
+                                                    (car (split-string
+                                                          (or (documentation binding) "")
+                                                          "\n")))
+                                            docs)))))))
+                          (cdr entry)))))))
                (mapatoms (lambda (symbol)
                            (when (commandp symbol)
                              (push (symbol-name symbol) commands))))
@@ -1689,6 +1706,7 @@ without enabling modes or changing test buffers."
                                     (cl-loop for code from 32 to 126
                                              collect
                                              (key-description (vector code)))))
+                     :disallowed-keys (delete-dups disallowed-keys)
                      :details details
                      :docs (mapconcat #'identity (delete-dups docs) "\n")))))
       (let* ((reference (read (llm-test--eval-in-emacs
@@ -1793,7 +1811,7 @@ without enabling modes or changing test buffers."
       ("wait"
        (let* ((trimmed (string-trim value))
               (parsed (when (string-match-p
-                             "\\`[0-9]+\\(?:\\.[0-9]+\\)?\\(?:[[:space:]]*s\\(?:ec\\(?:onds?\\)?\\)?\\)?\\'"
+                             "\\`[0-9]+\\(?:\\.[0-9]+\\)?\\(?:[[:space:]]*s\\(?:ecs?\\|econds?\\)?\\)?\\'"
                              trimmed)
                         (string-to-number trimmed)))
               (secs (if (and parsed (> parsed 0))
@@ -2094,11 +2112,14 @@ in the same conversation with exact defect feedback."
                ;; Drop invalid initial route proposals rather than rejecting faithful goals.
                (when reference
                  (let ((known-keys (plist-get reference :keys))
+                       (disallowed-keys (plist-get reference :disallowed-keys))
                        (known-cmds (plist-get reference :commands))
                        (verbatim-req-keys
                         (cl-loop for stage in (plist-get candidate :stages)
                                  append (cl-loop for req in (plist-get stage :requirements)
                                                  when (and (eq (car req) 'key)
+                                                           (not (member (cadr req)
+                                                                        (plist-get reference :disallowed-keys)))
                                                            (llm-test--mandatory-operation-p
                                                             req setup test))
                                                  collect (cadr req)))))
@@ -2109,11 +2130,13 @@ in the same conversation with exact defect feedback."
                               (let ((valid
                                      (pcase (llm-test--action-kind action)
                                        ('key
-                                        (or (member (llm-test--action-value action) known-keys)
-                                            (member (llm-test--action-value action)
-                                                    verbatim-req-keys)
-                                            (and (equal (llm-test--action-context action) "key-prompt")
-                                                 (= (length (kbd (llm-test--action-value action))) 1))))
+                                        (or (and (equal (llm-test--action-context action) "key-prompt")
+                                                 (= (length (kbd (llm-test--action-value action))) 1))
+                                            (and (not (member (llm-test--action-value action)
+                                                              disallowed-keys))
+                                                 (or (member (llm-test--action-value action) known-keys)
+                                                     (member (llm-test--action-value action)
+                                                             verbatim-req-keys)))))
                                        ('command
                                         (member (symbol-name (llm-test--action-value action))
                                                 known-cmds))
@@ -2144,6 +2167,8 @@ in the same conversation with exact defect feedback."
                         (unless (member (cadr req) (plist-get reference :commands))
                           (error "Requirement command absent from native commands: %s" (cadr req))))
                        ('key
+                        (when (member (cadr req) (plist-get reference :disallowed-keys))
+                          (error "Requirement key is bound to a disallowed command: %s" (cadr req)))
                         (unless (or (member (cadr req) (plist-get reference :keys))
                                     (llm-test--mandatory-operation-p req setup test))
                           (error "Requirement key absent from native bindings: %s" (cadr req))))))))
@@ -2254,11 +2279,25 @@ in the same conversation with exact defect feedback."
       ('key
        (llm-test--eval-in-emacs
         emacs-info
-        (format "(progn (setq unread-command-events
-                              (append unread-command-events
-                                      (listify-key-sequence (kbd %S))))
-                        \"Keys queued\")"
-                value)))
+        (if (equal (llm-test--action-context action) "key-prompt")
+            (format "(progn (setq unread-command-events
+                                  (append unread-command-events
+                                          (listify-key-sequence (kbd %S))))
+                            \"Keys queued\")"
+                    value)
+          (format "(let* ((buf (window-buffer (or (active-minibuffer-window)
+                                                  (selected-window))))
+                          (binding (with-current-buffer buf
+                                     (key-binding (kbd %S) t))))
+                     (when (and (symbolp binding) binding
+                                (string-match-p %S (symbol-name binding)))
+                       (error \"Key %%s is bound to disallowed command %%s\"
+                              %S binding))
+                     (setq unread-command-events
+                           (append unread-command-events
+                                   (listify-key-sequence (kbd %S))))
+                     \"Keys queued\")"
+                  value llm-test--disallowed-command-regexp value value))))
       ('command
        (llm-test--eval-in-emacs
         emacs-info
@@ -2334,7 +2373,7 @@ history frames do not describe the current UI."
 (defun llm-test--partition-catalog-actions (emacs-info reference items)
   "Validate JSON action alists ITEMS against REFERENCE in EMACS-INFO.
 Return (ACCEPTED . REJECTIONS), where REJECTIONS are descriptive error strings."
-  (unless (and (listp items) (< (length items) 17))
+  (unless (and (proper-list-p items) (< (length items) 17))
     (error "Catalog proposals require 0 to 16 actions"))
   (let* ((frame (when emacs-info
                   (json-parse-string (llm-test--decision-frame emacs-info)
@@ -2435,8 +2474,6 @@ Reuses cached REFERENCE when supplied instead of rescanning Emacs."
     (llm-test--chat-json-with-retry
      provider prompt "Catalog extension"
      (lambda (object)
-       (unless (llm-test--json-object-p object)
-         (error "Expected a top-level JSON object matching the catalog extension schema"))
        (let* ((items (alist-get "actions" object nil nil #'string=))
               (partition (llm-test--partition-catalog-actions emacs-info ref items))
               (accepted (car partition))
@@ -2502,8 +2539,6 @@ Reuses cached REFERENCE when supplied."
     (llm-test--chat-json-with-retry
      provider prompt "Progress review"
      (lambda (object)
-       (unless (llm-test--json-object-p object)
-         (error "Expected a top-level JSON object matching the progress review schema, not an array or scalar"))
        (let ((status (alist-get "status" object nil nil #'string=))
              (evidence (alist-get "evidence" object nil nil #'string=))
              (items (alist-get "actions" object nil nil #'string=)))
@@ -3179,11 +3214,17 @@ VERDICT-CHOICES, CATALOG, and CHOICES describe the current step."
                           (pcase (plist-get review :status)
                             ('reconsider (setq choice 'reviewed))
                             ('verify
-                             (if (and (not pending-requirement) check work-ready
-                                      (not (eq choice 'fail)))
-                                 (setq choice 'verify
-                                       confidence "progress-review")
-                               (setq choice 'reviewed)))
+                             (let ((con (and (llm-decision-bool-p
+                                              (alist-get 'contradicted answers))
+                                             (llm-decision-bool-confidence
+                                              (alist-get 'contradicted answers)))))
+                               (if (and (not pending-requirement) check work-ready
+                                        (not (eq choice 'fail))
+                                        (not (and con
+                                                  (>= con llm-test--evidence-threshold))))
+                                   (setq choice 'verify
+                                         confidence "progress-review")
+                                 (setq choice 'reviewed))))
                             ('complete-prerequisite
                              (if pending-requirement
                                  (setq choice 'complete)
@@ -3262,8 +3303,9 @@ VERDICT-CHOICES, CATALOG, and CHOICES describe the current step."
                              (if (eq (llm-test--action-kind action) 'wait)
                                  (progn
                                    (cl-incf waits)
-                                   (when (<= waits llm-test--decision-max-waits)
-                                     (cl-decf budget-used)))
+                                   (if (<= waits llm-test--decision-max-waits)
+                                       (cl-decf budget-used)
+                                     (cl-incf actions-since-progress)))
                                (cl-incf actions-since-progress))
                              (push (format "Action %S at selected UI %S => %s"
                                            action (alist-get 'selected-window frame) outcome)

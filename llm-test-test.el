@@ -1921,7 +1921,51 @@ while verbatim YAML key requirements are deferred to runtime validation."
                      (action . ,(make-llm-decision-choice :choice 'stuck :confidence 0.1)))))))
       (let ((res (llm-test--run-decision-test nil 'emacs "" "Ready." plan)))
         (should (llm-test-result-passed-p res))
-        (should (= calls 4))))))
+        (should (= calls 4)))))
+  ;; "10 secs" parses to 10.
+  (let* ((plan (llm-test--parse-action-plan
+                "{\"instructions\":\"Wait\",\"stages\":[{\"goal\":\"Done\",\"actions\":[{\"kind\":\"wait\",\"value\":\"10 secs\",\"description\":\"Wait 10 secs\",\"optional\":false,\"context\":\"buffer\"}],\"checks\":[{\"text\":\"Done\",\"source\":[\"test-1\"]}],\"requirements\":[]}]}"))
+         (actions (plist-get (car (plist-get plan :stages)) :actions)))
+    (should (= (llm-test--action-value (nth 0 actions)) 10)))
+  ;; Waits past llm-test--decision-max-waits consume budget and trigger review/termination.
+  (let* ((llm-test-decision-max-actions 2)
+         (llm-test--decision-max-waits 2)
+         (llm-test--review-after-actions 1)
+         (llm-test--decision-max-reviews 1)
+         (review-called nil)
+         (calls 0)
+         (plan (list :instructions "Wait forever"
+                     :stages
+                     (list (list :goal "Never ready"
+                                 :actions
+                                 (list (make-llm-test--action :kind 'wait :value 1
+                                                              :description "Wait" :context "buffer")
+                                       (make-llm-test--action :kind 'verify :value "Ready"
+                                                              :source '("test-1")))
+                                 :requirements nil)))))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) "nil"))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_)
+                 "{\"selected-window\":{\"number\":0,\"buffer\":\"b\"},\"windows\":[{\"number\":0,\"buffer\":\"b\",\"lines\":[\"still waiting\"]}],\"minibuffer\":{\"active\":false}}"))
+              ((symbol-function 'sit-for) (lambda (&rest _) nil))
+              ((symbol-function 'llm-test--planner-provider) (lambda (&rest _) 'fake))
+              ((symbol-function 'llm-test--review-decision-progress)
+               (lambda (&rest _)
+                 (setq review-called t)
+                 (list :status 'reconsider :evidence "Still waiting" :actions nil)))
+              ((symbol-function 'llm-decide)
+               (lambda (&rest _)
+                 (cl-incf calls)
+                 `((work . ,(make-llm-decision-bool :confidence 0.1))
+                   (supported . ,(make-llm-decision-bool :confidence 0.1))
+                   (contradicted . ,(make-llm-decision-bool :confidence 0.1))
+                   (action . ,(make-llm-decision-choice :choice 'a0 :confidence 0.9))))))
+      (let ((res (llm-test--run-decision-test nil 'emacs "" "Ready." plan)))
+        (should-not (llm-test-result-passed-p res))
+        (should review-called)
+        (should (string-match-p "Decision action budget exhausted"
+                                (llm-test-result-reason res)))))))
 
 (ert-deftest llm-test-progress-review-array-wrapped-json-retries-cleanly ()
   "An array-wrapped JSON object triggers a clean schema retry instead of a type crash."
@@ -1945,6 +1989,102 @@ while verbatim YAML key requirements are deferred to runtime validation."
         (should (= calls 2))
         (should (eq (plist-get review :status) 'reconsider))
         (should (string-match-p "top-level JSON object" retry-msg))))))
+
+
+(ert-deftest llm-test-json-object-in-array-field-rejected-cleanly ()
+  "A JSON object supplied where an array is expected fails cleanly without crashing."
+  (should-not (llm-test--json-object-p '(kind . "key")))
+  (let* ((obj-as-array (json-parse-string
+                        "{\"kind\":\"key\",\"value\":\"C-n\",\"description\":\"down\",\"context\":\"buffer\"}"
+                        :object-type 'alist :array-type 'list))
+         (part (llm-test--partition-catalog-actions nil nil obj-as-array)))
+    (should-not (car part))
+    (should (cdr part)))
+  (should-error
+   (llm-test--parse-action-plan
+    "{\"instructions\":\"Bad\",\"stages\":{\"goal\":\"G\",\"actions\":[],\"checks\":[{\"text\":\"C\",\"source\":[\"test-1\"]}],\"requirements\":[]}}")))
+
+(ert-deftest llm-test-planning-reference-preserves-explicit-major-mode-bindings ()
+  "Explicitly requested major modes like org-mode are not truncated at 60 docs."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (let ((ref (llm-test--planning-reference
+                    info "Enable org-mode." "Use C-c C-t to toggle TODO.")))
+          (should (string-match-p "C-c C-t -> org-todo" (plist-get ref :docs)))
+          (should (string-match-p "C-c C-c -> org-ctrl-c-ctrl-c"
+                                  (plist-get ref :docs))))
+      (llm-test--stop-emacs info))))
+
+(ert-deftest llm-test-disallowed-verbatim-key-blocked-in-planning-and-runtime ()
+  "Verbatim mentions of disallowed keys like M-: are rejected in planning and runtime."
+  (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+            ((symbol-function 'llm-test--planning-reference)
+             (lambda (&rest _)
+               '(:modes nil :commands ("next-line") :keys ("C-n")
+                        :disallowed-keys ("M-:") :docs "")))
+            ((symbol-function 'llm-chat-async)
+             (lambda (_provider _prompt success _error)
+               (funcall success
+                        "{\"instructions\":\"Eval\",\"stages\":[{\"goal\":\"Done\",\"actions\":[{\"kind\":\"key\",\"value\":\"M-:\",\"description\":\"Eval\",\"optional\":false,\"context\":\"buffer\"}],\"checks\":[{\"text\":\"Done\",\"source\":[\"test-1\"]}],\"requirements\":[{\"kind\":\"key\",\"value\":\"M-:\",\"source\":[\"test-1\"]}]}]}")
+               nil)))
+    (should-error
+     (llm-test--plan-decision-actions nil "" "Work without using M-:." t)))
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (let ((err (should-error
+                    (llm-test--decision-act
+                     info (make-llm-test--action :kind 'key :value "M-:"
+                                                 :description "Eval"
+                                                 :context "buffer")))))
+          (should (string-match-p "disallowed command"
+                                  (error-message-string err))))
+      (llm-test--stop-emacs info))))
+
+(ert-deftest llm-test-progress-review-verify-rejects-actions-and-contradictions ()
+  "Review rejects verify with actions, and decision loop blocks verify on high contradiction."
+  ;; Non-empty actions with verify status must fail validation.
+  (cl-letf (((symbol-function 'llm-capabilities) (lambda (_) '(json-response)))
+            ((symbol-function 'llm-chat-async)
+             (lambda (_provider _prompt success _error &rest _)
+               (funcall success
+                        "{\"status\":\"verify\",\"evidence\":\"Ok\",\"actions\":[{\"kind\":\"key\",\"value\":\"C-n\",\"description\":\"Move\",\"context\":\"buffer\"}]}")
+               nil)))
+    (should-error (llm-test--review-decision-progress
+                   nil nil "ctx" nil '(:commands () :docs ""))))
+  ;; When both supported and contradicted are >= threshold (verdict = continue),
+  ;; progress-review 'verify must NOT override the high contradiction.
+  (let* ((llm-test--decision-max-reviews 1)
+         (llm-test-decision-max-actions 3)
+         (calls 0)
+         (plan (list :instructions "Check"
+                     :stages
+                     (list (list :goal "Check"
+                                 :actions
+                                 (list (make-llm-test--action
+                                        :kind 'verify
+                                        :value "No errors occur."
+                                        :source '("test-1")))
+                                 :requirements nil)))))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) "nil"))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_)
+                 "{\"selected-window\":{\"number\":0,\"buffer\":\"b\"},\"windows\":[{\"number\":0,\"buffer\":\"b\",\"lines\":[\"ERROR\"]}],\"minibuffer\":{\"active\":false}}"))
+              ((symbol-function 'llm-test--planner-provider) (lambda (&rest _) 'fake))
+              ((symbol-function 'llm-test--review-decision-progress)
+               (lambda (&rest _)
+                 (list :status 'verify :evidence "Mistakenly verified" :actions nil)))
+              ((symbol-function 'llm-decide)
+               (lambda (&rest _)
+                 (cl-incf calls)
+                 `((work . ,(make-llm-decision-bool :confidence 0.95))
+                   (supported . ,(make-llm-decision-bool :confidence 0.85))
+                   (contradicted . ,(make-llm-decision-bool :confidence 0.85))
+                   (action . ,(make-llm-decision-choice :choice 'stuck :confidence 0.8))))))
+      (let ((res (llm-test--run-decision-test
+                  nil 'emacs "" "No errors occur." plan)))
+        (should-not (llm-test-result-passed-p res))
+        (should (= calls 2))))))
 
 (provide 'llm-test-test)
 ;;; llm-test-test.el ends here
