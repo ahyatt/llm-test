@@ -4,7 +4,8 @@ setup: |
   Set fill-column to 40.
 tests:
   - description: |
-      Type a long paragraph that exceeds fill-column.
+      Type a long paragraph that exceeds fill-column, ending with a space or
+      newline so auto-fill wraps the final word too.
       Verify that the text is automatically wrapped at or before column 40.
   - description: |
       Type a bulleted list item (starting with "- ") that exceeds fill-column.
