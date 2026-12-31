@@ -1715,6 +1715,9 @@ without enabling modes or changing test buffers."
         (setf (plist-get reference :commands)
               (seq-filter #'llm-test--user-command-p
                           (plist-get reference :commands)))
+        (setf (plist-get reference :disallowed-keys)
+              (seq-difference (plist-get reference :disallowed-keys)
+                              (plist-get reference :keys)))
         (setf (plist-get reference :details)
               (seq-filter (lambda (entry)
                             (llm-test--user-command-p (symbol-name (car entry))))
@@ -2343,11 +2346,23 @@ history frames do not describe the current UI."
   "Concise guide to the JSON frame state for decision queries.")
 
 (defun llm-test--decision-frame (emacs-info)
-  "Return the current JSON frame string from EMACS-INFO."
+  "Return the current JSON frame string from EMACS-INFO.
+When the child Emacs reports a short `pending-display' delay (such
+as `icomplete-compute-delay' under `fido-mode'), wait once for the
+delayed display update to settle and re-read the frame."
   (let ((state (read (llm-test--eval-in-emacs
                       emacs-info llm-test--frame-state-elisp))))
     (unless (stringp state)
       (error "Unexpected frame state: %S" state))
+    (let ((pending (alist-get 'pending-display
+                              (json-parse-string state :object-type 'alist
+                                                 :null-object nil))))
+      (when (and (numberp pending) (> pending 0) (<= pending 2.0))
+        (sit-for (+ pending 0.05))
+        (setq state (read (llm-test--eval-in-emacs
+                           emacs-info llm-test--frame-state-elisp)))
+        (unless (stringp state)
+          (error "Unexpected frame state: %S" state))))
     state))
 
 (defconst llm-test--action-extension-schema
@@ -3200,12 +3215,14 @@ VERDICT-CHOICES, CATALOG, and CHOICES describe the current step."
                                       (>= extensions llm-test--decision-max-extensions)))
                              (< reviews llm-test--decision-max-reviews))
                     (cl-incf reviews)
-                    (condition-case err
+                    (let ((stalled-actions actions-since-progress))
+                      (setq actions-since-progress 0)
+                      (condition-case err
                         (let ((review
                                (llm-test--review-decision-progress
                                 (llm-test--planner-provider) emacs-info
                                 (format "%s\nProposed next decision: %s\nActions since last progress: %d."
-                                        context choice actions-since-progress)
+                                        context choice stalled-actions)
                                 (or pending-requirement
                                     (when (not work-ready)
                                       (list 'observed work-scope)))
@@ -3218,13 +3235,20 @@ VERDICT-CHOICES, CATALOG, and CHOICES describe the current step."
                                               (alist-get 'contradicted answers))
                                              (llm-decision-bool-confidence
                                               (alist-get 'contradicted answers)))))
-                               (if (and (not pending-requirement) check work-ready
-                                        (not (eq choice 'fail))
-                                        (not (and con
-                                                  (>= con llm-test--evidence-threshold))))
-                                   (setq choice 'verify
-                                         confidence "progress-review")
-                                 (setq choice 'reviewed))))
+                               (cond
+                                ((and (not pending-requirement) check work-ready
+                                      (not (eq choice 'fail))
+                                      (not (and con
+                                                (>= con llm-test--evidence-threshold))))
+                                 (setq choice 'verify
+                                       confidence "progress-review"))
+                                ((and (not pending-requirement) check (not work-ready)
+                                      (not (eq choice 'fail))
+                                      (not (and con
+                                                (>= con llm-test--evidence-threshold))))
+                                 (setq work-proof (list stage-index work-scope observation)
+                                       choice 'reviewed))
+                                (t (setq choice 'reviewed)))))
                             ('complete-prerequisite
                              (if pending-requirement
                                  (setq choice 'complete)
@@ -3240,9 +3264,9 @@ VERDICT-CHOICES, CATALOG, and CHOICES describe the current step."
                                                            (plist-get review :evidence)
                                                            state))
                                    choice 'reviewed))))
-                      (error (push (format "Progress review error: %s"
-                                           (error-message-string err))
-                                   history))))
+                        (error (push (format "Progress review error: %s"
+                                             (error-message-string err))
+                                     history)))))
                   (pcase choice
                     ('reviewed nil)
                     ('complete

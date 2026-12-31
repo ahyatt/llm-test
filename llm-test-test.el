@@ -2086,5 +2086,91 @@ while verbatim YAML key requirements are deferred to runtime validation."
         (should-not (llm-test-result-passed-p res))
         (should (= calls 2))))))
 
+(ert-deftest llm-test-planning-reference-disallowed-keys-excludes-allowed-bindings ()
+  "Keys bound to allowed commands elsewhere (such as C-j) are not globally disallowed."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (let* ((ref (llm-test--planning-reference
+                     info "Enable fido-mode." "Press C-x b and confirm."))
+               (disallowed (plist-get ref :disallowed-keys)))
+          (should (member "M-:" disallowed))
+          (should-not (member "C-j" disallowed)))
+      (llm-test--stop-emacs info))))
+
+(ert-deftest llm-test-decision-frame-waits-for-pending-display ()
+  "Decision frames wait for short pending-display delays like fido-mode completion."
+  (let ((info (llm-test--start-emacs)))
+    (unwind-protect
+        (progn
+          (llm-test--eval-in-emacs
+           info "(progn (get-buffer-create \"alpha-buf\") (get-buffer-create \"beta-buf\") (switch-to-buffer (get-buffer-create \"gamma-buf\")) (fido-mode 1))")
+          (llm-test--decision-act
+           info (make-llm-test--action :kind 'key :value "C-x b"
+                                       :description "Switch buffer"
+                                       :context "buffer"))
+          (sit-for 0.1)
+          (let* ((frame (json-parse-string (llm-test--decision-frame info)
+                                           :object-type 'alist
+                                           :null-object nil))
+                 (mb (alist-get 'minibuffer frame)))
+            (should-not (alist-get 'pending-display frame))
+            (should (alist-get 'active mb))
+            (should (string-match-p "alpha-buf" (or (alist-get 'display mb) "")))))
+      (llm-test--stop-emacs info))))
+
+(ert-deftest llm-test-progress-review-resets-stall-counter ()
+  "A stall-triggered progress review resets actions-since-progress before the next step."
+  (let* ((llm-test--review-after-actions 2)
+         (llm-test--decision-max-reviews 2)
+         (llm-test-decision-max-actions 6)
+         (review-calls 0)
+         (act-calls 0)
+         (plan (list :instructions "Recover"
+                     :stages
+                     (list (list :goal "Check"
+                                 :actions
+                                 (list (make-llm-test--action
+                                        :kind 'key :value "C-n"
+                                        :description "Next line"
+                                        :context "buffer")
+                                       (make-llm-test--action
+                                        :kind 'verify :value "Done"
+                                        :source '("test-1")))
+                                 :requirements nil)))))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) "nil"))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_)
+                 (format "{\"selected-window\":{\"number\":0,\"buffer\":\"b\"},\"windows\":[{\"number\":0,\"buffer\":\"b\",\"lines\":[\"step %d\"]}],\"minibuffer\":{\"active\":false}}"
+                         act-calls)))
+              ((symbol-function 'llm-test--decision-act)
+               (lambda (_ action)
+                 (cl-incf act-calls)
+                 (format "ran %s" (llm-test--action-value action))))
+              ((symbol-function 'llm-test--planner-provider) (lambda (&rest _) 'fake))
+              ((symbol-function 'llm-test--review-decision-progress)
+               (lambda (&rest _)
+                 (cl-incf review-calls)
+                 (list :status 'recover :evidence "Try C-p"
+                       :actions (list (make-llm-test--action
+                                       :kind 'key :value "C-p"
+                                       :description "Prev line"
+                                       :context "buffer")))))
+              ((symbol-function 'llm-decide)
+               (lambda (&rest _)
+                 (if (>= act-calls 3)
+                     `((work . ,(make-llm-decision-bool :confidence 0.95))
+                       (supported . ,(make-llm-decision-bool :confidence 0.95))
+                       (contradicted . ,(make-llm-decision-bool :confidence 0.05))
+                       (action . ,(make-llm-decision-choice :choice 'a0 :confidence 0.9)))
+                   `((work . ,(make-llm-decision-bool :confidence 0.95))
+                     (supported . ,(make-llm-decision-bool :confidence 0.2))
+                     (contradicted . ,(make-llm-decision-bool :confidence 0.1))
+                     (action . ,(make-llm-decision-choice :choice 'a0 :confidence 0.9)))))))
+      (let ((res (llm-test--run-decision-test nil 'emacs "" "Done" plan)))
+        (should (llm-test-result-passed-p res))
+        (should (= review-calls 1))
+        (should (= act-calls 3))))))
+
 (provide 'llm-test-test)
 ;;; llm-test-test.el ends here
