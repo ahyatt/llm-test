@@ -1901,8 +1901,11 @@ without enabling modes or changing test buffers."
                                (llm-test--canonical-key value) value)
                            source)))
                  reqs)))
-        (push (list :goal goal :actions all-actions :requirements parsed-reqs)
-              parsed)))
+        (when (or all-actions parsed-reqs)
+          (push (list :goal goal :actions all-actions :requirements parsed-reqs)
+                parsed))))
+    (unless parsed
+      (error "Plan requires at least one non-empty stage with actions, checks, or requirements"))
     (unless (seq-some (lambda (stage)
                         (seq-some (lambda (a)
                                     (eq (llm-test--action-kind a) 'verify))
@@ -1992,6 +1995,9 @@ Original specification rules:
 - requirements: ONLY interactive commands or key bindings explicitly named
   verbatim in the original specification (with source line IDs). Leave empty
   for ordinary-language operations whose method is flexible.
+- Do not emit an empty stage (actions=[], checks=[], requirements=[]); if
+  setup only describes pre-initialized state (such as from :init-forms),
+  skip straight to the first stage with actions or checks.
 
 Action suggestions (alternatives, not a fixed script):
 - command: interactive Emacs command name (no arguments, context=buffer).
@@ -2017,6 +2023,9 @@ Emacs conventions:
 - To set a variable interactively, use command set-variable (replying with the
   variable name + RET, then the Lisp-syntax value—double-quoted for strings—
   + RET) in the same stage as the edit that exercises it.
+- delete-selection-mode is off by default in Emacs: to replace existing
+  buffer text after marking a region (such as C-x h), delete the region
+  first (DEL, C-w, or delete-region) before sending buffer-input.
 - Use native help to check actual command behavior and prompt formats. Never
   generate eval, file-loading, or shell commands."
   "Concise, general planning guidance for Emacs decision tests.")
@@ -2217,9 +2226,9 @@ in the same conversation with exact defect feedback."
            (list
             (make-llm-question-bool
              :name 'constraints
-             :instructions "Does the plan preserve all original assertions (including false ones) and literal input constraints without inventing stricter or unrequested conditions?"
-             :true-description "Original assertions and literal constraints are preserved without invented requirements."
-             :false-description "An original assertion or literal constraint is altered, dropped, or made stricter with unrequested conditions.")
+             :instructions "Does the plan preserve all original assertions (including false ones) and literal input constraints?"
+             :true-description "Original assertions and literal constraints are preserved."
+             :false-description "An original assertion or literal constraint is altered or dropped.")
             (make-llm-question-bool
              :name 'coverage
              :instructions "Do the ordered stages cover all requested setup, operations, and assertions? Runtime-only inputs may use request-input."
@@ -3028,7 +3037,9 @@ VERDICT-CHOICES, CATALOG, and CHOICES describe the current step."
                             (plist-get stage :requirements)))
                (requirements
                 (append mandatory
-                        (when (null checks)
+                        (when (and (null checks)
+                                   (or (plist-get stage :actions)
+                                       (plist-get stage :requirements)))
                           (list (list 'observed
                                       (format "Perform the original requested work for goal: %s"
                                               (plist-get stage :goal))))))))

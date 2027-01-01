@@ -2172,5 +2172,45 @@ while verbatim YAML key requirements are deferred to runtime validation."
         (should (= review-calls 1))
         (should (= act-calls 3))))))
 
+(ert-deftest llm-test-empty-stages-dropped-and-auto-advanced ()
+  "Empty no-op stages are filtered during parsing and auto-advanced at runtime."
+  ;; Parser drops empty stages when a real stage follows.
+  (let ((plan (llm-test--parse-action-plan
+               "{\"instructions\":\"Check\",\"stages\":[{\"goal\":\"Pre-initialized by init-forms\",\"actions\":[],\"checks\":[],\"requirements\":[]},{\"goal\":\"Verify\",\"actions\":[],\"checks\":[{\"text\":\"Ready\",\"source\":[\"test-1\"]}],\"requirements\":[]}]}")))
+    (should (= (length (plist-get plan :stages)) 1))
+    (should (equal (plist-get (car (plist-get plan :stages)) :goal) "Verify")))
+  ;; Parser rejects a plan containing only empty stages.
+  (should-error
+   (llm-test--parse-action-plan
+    "{\"instructions\":\"Empty\",\"stages\":[{\"goal\":\"Nothing\",\"actions\":[],\"checks\":[],\"requirements\":[]}]}"))
+  ;; Runtime auto-advances past a programmatic empty stage without calling llm-decide.
+  (let* ((calls 0)
+         (plan (list :instructions "Check"
+                     :stages
+                     (list (list :goal "Pre-initialized" :actions nil :requirements nil)
+                           (list :goal "Verify"
+                                 :actions (list (make-llm-test--action
+                                                 :kind 'verify :value "Ready"
+                                                 :source '("test-1")))
+                                 :requirements nil)))))
+    (cl-letf (((symbol-function 'llm-test--eval-in-emacs) (lambda (&rest _) "nil"))
+              ((symbol-function 'llm-test--decision-key-actions) (lambda (_) nil))
+              ((symbol-function 'llm-test--decision-frame)
+               (lambda (_)
+                 "{\"selected-window\":{\"number\":0,\"buffer\":\"b\"},\"windows\":[{\"number\":0,\"buffer\":\"b\",\"lines\":[\"Ready\"]}],\"minibuffer\":{\"active\":false}}"))
+              ((symbol-function 'llm-decide)
+               (lambda (&rest _)
+                 (cl-incf calls)
+                 `((work . ,(make-llm-decision-bool :confidence 0.95))
+                   (supported . ,(make-llm-decision-bool :confidence 0.95))
+                   (contradicted . ,(make-llm-decision-bool :confidence 0.05))
+                   (action . ,(make-llm-decision-choice :choice 'stuck :confidence 0.1))))))
+      (let ((res (llm-test--run-decision-test nil 'emacs "" "Ready" plan)))
+        (should (llm-test-result-passed-p res))
+        (should (= calls 1)))))
+  ;; Planning instructions cover empty stages and delete-selection-mode.
+  (should (string-match-p "init-forms" llm-test--planning-instructions))
+  (should (string-match-p "delete-selection-mode" llm-test--planning-instructions)))
+
 (provide 'llm-test-test)
 ;;; llm-test-test.el ends here
